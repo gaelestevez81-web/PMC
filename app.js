@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.3.2';
+const VERSION = '1.6.1';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -242,29 +242,146 @@ function welcome(m) {
 
 // ---------- modo oscuro ----------
 function setDark(on) { store.set('dark', on); document.body.classList.toggle('dark', on); document.documentElement.classList.toggle('dark', on);
-  const tc = document.querySelector('meta[name=theme-color]'); if (tc) tc.content = on ? '#161917' : '#F6F1E7'; }
+  const tc = document.querySelector('meta[name=theme-color]'); if (tc) tc.content = on ? '#161917' : '#F6F1E7';
+  const b = document.getElementById('darkfab'); if (b) { b.textContent = on ? '☀️' : '🌙'; b.title = on ? 'Light mode' : 'Dark mode'; b.setAttribute('aria-label', b.title); } }
 
-// ---------- lightbox ----------
-let lbZoom = 1;
-function openLightbox(e) {
-  lbZoom = 1; $('#lb-title').textContent = e.title || fullLabel(e);
-  const img = $('#lb-img'); img.style.width = '100%'; setImg(img, e.file);
-  $('#lightbox').classList.remove('hidden');
+// ---------- visor de rangos (v1.4): recorte 'Hands + actions' y ajuste al tamaño de la ventana ----------
+// Las capturas de GTO Wizard tienen dos diseños: 2042x955 (antiguo) y ~2548x1123 (nuevo).
+// Recortes en fracciones de la imagen: grid = tabla 13x13, act = recuadro de frecuencias (Call/Fold...).
+const CROPS = {
+  old: { grid: [0, 0.5818, 0, 1], act: [0.583, 1, 0.035, 0.295] },
+  neu: { grid: [0, 0.5775, 0.03, 1], act: [0.584, 1, 0.075, 0.27] },
+};
+const cropsFor = (w, h) => (w / h > 2.2 ? CROPS.neu : CROPS.old);
+const FITTERS = new Set();
+function fitAll() { FITTERS.forEach(f => { if (!f.el.isConnected) FITTERS.delete(f); else f.fn(); }); }
+window.addEventListener('resize', () => { clearTimeout(fitAll.t); fitAll.t = setTimeout(fitAll, 80); });
+window.addEventListener('orientationchange', () => setTimeout(fitAll, 250));
+const headerH = () => { const t = document.querySelector('header.top'); return t ? t.getBoundingClientRect().height : 0; };
+// dentro de un contenedor 'box' con aspect-ratio, coloca la imagen para mostrar solo la región c=[x0,x1,y0,y1]
+function cropImg(box, url, c) {
+  const im = document.createElement('img'); im.alt = ''; im.src = url; im.draggable = false;
+  const cw = c[1] - c[0], ch = c[3] - c[2];
+  Object.assign(im.style, { position: 'absolute', width: (100 / cw) + '%', height: (100 / ch) + '%', left: (-100 * c[0] / cw) + '%', top: (-100 * c[2] / ch) + '%', maxWidth: 'none' });
+  box.append(im); return im;
 }
-function zoomLB(d) { lbZoom = Math.max(1, Math.min(3, lbZoom + d)); $('#lb-img').style.width = (lbZoom * 100) + '%'; }
+// e = entrada de rango; opts: {mode:'smart'|'full', avail:()=>px de alto disponible, zoom, onDouble, onSingle}
+function rangeView(e, opts = {}) {
+  const el = h('<div class="rv"><div class="rv-in"></div></div>');
+  const inner = $('.rv-in', el);
+  let nat = null, url = '';
+  const avail = opts.avail || (() => Math.max(260, window.innerHeight - headerH() - 24));
+  const fit = () => {
+    if (!nat) return;
+    const W = el.clientWidth || el.parentElement.clientWidth; const H = avail() * (opts.zoom ? opts.zoom() : 1);
+    inner.innerHTML = '';
+    const mode = opts.mode ? opts.mode() : 'smart';
+    if (mode === 'full') {
+      const ar = nat.w / nat.h; const w = Math.min(opts.zoom ? Infinity : W, H * ar);
+      const f = h(`<div class="rv-box" style="width:${w}px;height:${w / ar}px"></div>`); cropImg(f, url, [0, 1, 0, 1]); inner.append(f); el.className = 'rv full'; return;
+    }
+    const C = cropsFor(nat.w, nat.h);
+    const ga = ((C.grid[1] - C.grid[0]) * nat.w) / ((C.grid[3] - C.grid[2]) * nat.h);
+    const aa = ((C.act[1] - C.act[0]) * nat.w) / ((C.act[3] - C.act[2]) * nat.h);
+    const g = h('<div class="rv-box rv-grid"></div>'), a = h('<div class="rv-box rv-act"></div>');
+    cropImg(g, url, C.grid); cropImg(a, url, C.act);
+    let gw, aw, side;
+    const z = opts.zoom ? opts.zoom() : 1;
+    if (z > 1) { side = true; gw = H * ga; aw = Math.min(560, Math.max(260, W - gw - 10)); }
+    else if (W - H * ga - 10 >= 200) { side = true; gw = Math.min(H * ga, W - 340); aw = Math.min(560, W - gw - 10); }
+    else { side = false; gw = Math.min(W, (H - 8) / (1 / aa + 1 / ga)); gw = Math.max(gw, Math.min(W, 300)); aw = gw; }
+    Object.assign(g.style, { width: gw + 'px', height: gw / ga + 'px' }); Object.assign(a.style, { width: aw + 'px', height: aw / aa + 'px' });
+    el.className = 'rv ' + (side ? 'side' : 'stacked');
+    if (side) inner.append(g, a); else inner.append(a, g);
+  };
+  imgURL(e.file).then(u => {
+    if (!u) { inner.append(h('<p class="muted" style="padding:12px">Image not found.</p>')); return; }
+    url = u; const pre = new Image(); pre.onload = () => { nat = { w: pre.naturalWidth, h: pre.naturalHeight }; fit(); }; pre.src = u;
+  });
+  FITTERS.add({ el, fn: fit });
+  el._fit = fit;
+  if (opts.onSingle || opts.onDouble) onTaps(el, opts.onSingle, opts.onDouble);
+  return el;
+}
+// toque simple / doble toque (también doble clic). Evita el zoom de Safari con touch-action (CSS).
+function onTaps(el, single, dbl) {
+  let last = 0;
+  el.addEventListener('click', (ev) => {
+    const now = Date.now();
+    if (dbl && now - last < 380) { last = 0; ev.preventDefault(); dbl(ev); return; }
+    last = now; if (single) single(ev);
+  });
+}
+// ---------- lightbox ----------
+let lbZoom = 1, lbEntry = null;
+const LBMODE = { v: store.get('lbmode', 'smart') };
+function openLightbox(e) {
+  lbZoom = 1; lbEntry = e; $('#lb-title').textContent = e.title || fullLabel(e);
+  $('#lightbox').classList.remove('hidden');
+  paintLB();
+}
+function paintLB() {
+  const sc = $('.lb-scroll'); sc.innerHTML = ''; const e = lbEntry; if (!e) return;
+  const isRange = !!e.pos;
+  $('#lb-mode').style.display = isRange ? '' : 'none';
+  $('#lb-mode').textContent = LBMODE.v === 'smart' ? 'Full screenshot' : 'Hands + actions';
+  const avail = () => Math.max(200, sc.clientHeight - 12);
+  if (isRange) {
+    const rv = rangeView(e, { mode: () => LBMODE.v, avail, zoom: () => lbZoom, onDouble: () => { lbZoom = lbZoom > 1 ? 1 : 2; paintLB(); } });
+    rv.classList.add('lb-rv'); sc.append(rv);
+  } else {
+    const box = h('<div class="lb-plain"><img alt=""></div>'); const im = $('img', box); sc.append(box);
+    const fit = () => { if (!im.naturalWidth) return; const r = Math.min(sc.clientWidth / im.naturalWidth, (sc.clientHeight - 8) / im.naturalHeight) * lbZoom; im.style.width = im.naturalWidth * r + 'px'; };
+    im.onload = fit; setImg(im, e.file); FITTERS.add({ el: box, fn: fit });
+    onTaps(box, null, () => { lbZoom = lbZoom > 1 ? 1 : 2; fit(); });
+  }
+}
+function zoomLB(d) { lbZoom = Math.max(1, Math.min(4, lbZoom + d)); paintLB(); }
+// ---------- modal genérico (v1.4): p.ej. 'See ranges' dentro de una lección ----------
+function openModal(title, render) {
+  const md = $('#modal'); $('#m-title').textContent = title; const body = $('#m-body'); body.innerHTML = '';
+  md.classList.remove('hidden'); document.body.classList.add('noscroll');
+  render(body);
+}
+function closeModal() { const md = $('#modal'); if (!md || md.classList.contains('hidden')) return; md.classList.add('hidden'); $('#m-body').innerHTML = ''; document.body.classList.remove('noscroll'); }
 
-// ---------- router ----------
+// ---------- router (v1.4: Back/Home globales + vuelta al punto exacto) ----------
+const NAV = { stack: [], scroll: {} };   // pila de hashes visitados y scroll por hash
+try { const o = JSON.parse(sessionStorage.getItem('pmc_nav') || 'null'); if (o) Object.assign(NAV, o); } catch (e) {}
+const saveNav = () => { try { sessionStorage.setItem('pmc_nav', JSON.stringify(NAV)); } catch (e) {} };
+let navBack = false;
 function route() {
-  const parts = (location.hash.replace(/^#\/?/, '') || 'home').split('/').map(decodeURIComponent);
+  let parts = (location.hash.replace(/^#\/?/, '') || 'home').split('/').map(decodeURIComponent);
+  if (parts[0] === 'study' && ready()) { openRule(parts[1], parts[2]); history.replaceState(null, '', '#/fichas'); parts = ['fichas']; }
   const v = parts[0];
+  const hash = location.hash || '#/home';
+  // pila de navegación
+  let isBack = navBack; navBack = false;
+  const st = NAV.stack;
+  if (!route.keepScroll) {
+    if (st.length >= 2 && st[st.length - 2] === hash) { st.pop(); isBack = true; }
+    else if (st[st.length - 1] !== hash) st.push(hash);
+    if (st.length > 60) st.splice(0, st.length - 60);
+    saveNav();
+  }
+  closeModal();
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === (v === 'ficha' || v === 'path' ? 'fichas' : v)));
+  const bb = document.getElementById('navback'); if (bb) bb.disabled = st.length < 2 && v === 'home';
   const m = $('#main'); m.innerHTML = '';
   if (v !== 'settings' && !ready()) { welcome(m); return; }
-  const views = { home: viewHome, path: viewPath, study: viewStudy, playbook: viewPlaybook, fichas: viewFichas, ficha: viewFicha, stack: viewStack, ranges: viewRanges, trainer: viewTrainer, settings: viewSettings };
+  const views = { home: viewHome, path: viewPath, playbook: viewPlaybook, fichas: viewFichas, ficha: viewFicha, stack: viewStack, ranges: viewRanges, trainer: viewTrainer, settings: viewSettings };
   (views[v] || viewHome)(m, parts.slice(1));
-  if (!route.keepScroll) window.scrollTo(0, 0);
+  if (isBack && NAV.scroll[hash] != null) { const y = NAV.scroll[hash]; const rs = () => window.scrollTo(0, y); rs(); setTimeout(rs, 80); setTimeout(rs, 350); }
+  else if (!route.keepScroll) window.scrollTo(0, 0);
   route.keepScroll = false;
+  fitAll();
 }
+function goBack() {
+  if (NAV.stack.length >= 2) { navBack = true; location.hash = NAV.stack[NAV.stack.length - 2]; }
+  else go('#/home');
+}
+let scrollT = null;
+window.addEventListener('scroll', () => { NAV.scroll[location.hash || '#/home'] = window.scrollY; clearTimeout(scrollT); scrollT = setTimeout(saveNav, 300); }, { passive: true });
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
 const rerender = () => { route.keepScroll = true; route(); };
 
@@ -295,15 +412,12 @@ function ruleOfDay() {
   return all[(seed * 2654435761 >>> 0) % all.length];
 }
 function viewHome(m) {
-  const dark = document.body.classList.contains('dark');
   const nRules = Object.keys(RULE).length;
   const hist = store.get('hist', []);
   const lastAcc = hist.length ? Math.round(100 * hist[0].ok / Math.max(1, hist[0].n)) + '%' : '—';
   const hero = h(`<div class="card hero-card">
-    <div><h1>Poker Masterclass Coach</h1><div class="muted">Your study coach: principles, lessons, the S.T.A.C.K. method and ranges.</div></div>
-    <button class="darkbtn" id="dk">${dark ? '☀️ Light mode' : '🌙 Dark mode'}</button></div>`);
+    <div><h1>Poker Masterclass Coach</h1><div class="muted">Your study coach: principles, lessons, the S.T.A.C.K. method and ranges.</div></div></div>`);
   m.append(hero);
-  $('#dk').onclick = () => { setDark(!document.body.classList.contains('dark')); rerender(); };
   m.append(h(`<div class="stats">
     <span class="stat"><b>${FICHAS.length}</b> lessons</span>
     <span class="stat"><b>${nRules}</b> rules · mastered <b>${KNOWN.size}</b></span>
@@ -312,14 +426,13 @@ function viewHome(m) {
   const r = ruleOfDay();
   if (r) {
     const c = h(`<div class="card rod"><div class="code">RULE OF THE DAY · ${esc(r.code)} · ${esc(famName(MASTER[r.master].family))}</div>
-      <p style="font-weight:800">${esc(MASTER[r.master].title)}</p><p>${esc(r.text)}</p>
-      <div class="row" style="margin-top:10px"><a class="mini" href="#/study/${encodeURIComponent(MASTER[r.master].family)}/${encodeURIComponent(r.master)}">Open in Study</a></div></div>`);
+      <p style="font-weight:800">${esc(MASTER[r.master].title)}</p>${explainHTML(r)}
+      <div class="row" style="margin-top:10px"><a class="mini" href="#/study/${encodeURIComponent(MASTER[r.master].family)}/${encodeURIComponent(r.master)}">Open rule ›</a></div></div>`);
     m.append(c);
   }
   const tiles = [
-    ['#/study', '📚', 'Study', 'The coach\'s principles by family: master rules, sub-rules and related lessons.'],
     ['#/playbook', '📘', 'Playbook', 'The coach\'s own strategy: game plan, population leaks, player profiles, tournament stages and checklists.'],
-    ['#/fichas', '🗂️', 'Lessons', 'Every lesson: rule, why, key points, numbers and exercises. Search and filters.'],
+    ['#/fichas', '🗂️', 'Lessons', 'Every lesson and every rule in 8 topics: rule, why, key points, exercises. Study path and search.'],
     ['#/stack', '🧠', 'S.T.A.C.K.', 'The method to think through any spot, and practice solving real spots.'],
     ['#/ranges', '♠', 'Ranges', 'Range viewer by position and stack, plus comparisons.'],
     ['#/trainer', '🎯', 'Trainer', 'Drill ranges: pick the right range, name the spot, or flashcards. Score and history.'],
@@ -330,43 +443,26 @@ function viewHome(m) {
   m.append(g);
 }
 
-// ================= ESTUDIO =================
-function viewStudy(m, args) {
-  const [fam, master] = args;
-  if (fam) return studyFamily(m, fam, master);
-  m.append(h('<h2>Study</h2>'));
-  const q = h(`<input class="search" placeholder="Search the ${Object.keys(RULE).length} rules: ‘bubble’, ‘check-raise’, ‘blockers’…" value="${esc(store.get('qRule', ''))}">`);
-  m.append(q);
-  const out = h('<div style="margin-top:12px"></div>'); m.append(out);
-  const paint = () => {
-    const s = q.value.trim().toLowerCase(); store.set('qRule', q.value);
-    out.innerHTML = '';
-    if (s.length >= 2) {
-      const words = s.split(/\s+/);
-      const hits = Object.values(RULE).filter(r => { const t = (r.text + ' ' + MASTER[r.master].title).toLowerCase(); return words.every(w => t.includes(w)); });
-      out.append(h(`<p class="muted">${hits.length} rules</p>`));
-      const box = h('<div class="master" style="margin-top:0"></div>');
-      hits.slice(0, 80).forEach(r => box.append(ruleEl(r, true)));
-      if (hits.length) out.append(box);
-      return;
-    }
-    const g = h('<div class="fam-grid"></div>');
-    (PR.families || []).forEach(f => {
-      const ms = PR.masters.filter(x => x.family === f.id);
-      const rs = ms.flatMap(x => x.rules);
-      const k = rs.filter(r => KNOWN.has(r.code)).length;
-      g.append(h(`<a class="fam" href="#/study/${encodeURIComponent(f.id)}"><div class="n">${esc(f.name)}</div>
-        <div class="e">${ms.length} master rules · ${rs.length} rules</div>
-        <div class="pbar"><div style="width:${rs.length ? (100 * k / rs.length) : 0}%"></div></div></a>`));
-    });
-    out.append(g);
-  };
-  q.oninput = paint; paint();
+// ================= REGLAS (Study fusionado en Lessons, v1.4) =================
+function openRule(fam, master) { // '#/study/<fam>/<master>' -> Lessons · Rules
+  const M = MASTER[master] || (PR.masters || []).find(x => x.family === fam);
+  LS.view = 'rules'; LS.grp = M ? masterGroup(M) : (FAM_SEC[fam] || 'all'); LS.open = M ? M.code : null; saveLS();
+}
+const ruleHref = (master) => `#/study/${encodeURIComponent(MASTER[master] ? MASTER[master].family : '')}/${encodeURIComponent(master)}`;
+// v1.4: explicación 'de profesor' (principles.json rules[].explain = {what, why, example, mistake, apply})
+function explainHTML(r) {
+  const x = r && r.explain; if (!x) return `<p>${esc(r.text)}</p>`;
+  return `<div class="xpl"><p class="xwhat">${cardsHTML(x.what)}</p>
+    <div class="xrow"><span class="xl">Why</span><div>${cardsHTML(x.why)}</div></div>
+    ${x.example ? `<div class="xrow xex"><span class="xl">Example</span><div>${cardsHTML(x.example)}</div></div>` : ''}
+    ${x.mistake ? `<div class="xrow xmis"><span class="xl">Typical mistake</span><div>${cardsHTML(x.mistake)}</div></div>` : ''}
+    ${x.apply ? `<div class="xrow xapp"><span class="xl">How to apply it</span><div>${cardsHTML(x.apply)}</div></div>` : ''}
+    <details class="xshort"><summary>Short form (original rule)</summary><p>${esc(r.text)}</p></details></div>`;
 }
 function ruleEl(r, showMaster) {
   const el = h(`<div class="rule${KNOWN.has(r.code) ? ' known' : ''}">
     <div class="rc">${esc(r.code)}${showMaster ? ' · ' + esc(MASTER[r.master].title) : ''}</div>
-    <p>${esc(r.text)}</p>
+    ${explainHTML(r)}
     <div class="acts"><button class="mini k">${KNOWN.has(r.code) ? '✓ Mastered' : 'Mark as mastered'}</button>
     ${r.fichas.length ? `<button class="mini f">Lessons (${r.fichas.length})</button>` : ''}</div>
     <div class="flist" style="display:none"></div></div>`);
@@ -387,25 +483,10 @@ function ruleEl(r, showMaster) {
   };
   return el;
 }
-function studyFamily(m, fam, openMaster) {
-  const f = (PR.families || []).find(x => x.id === fam);
-  if (!f) return go('#/study');
-  m.append(h('<a class="back" href="#/study">‹ Families</a>'));
-  m.append(h(`<h2>${esc(f.name)}</h2>`));
-  const ms = PR.masters.filter(x => x.family === fam);
-  ms.forEach(M => {
-    const k = M.rules.filter(r => KNOWN.has(r.code)).length;
-    const d = h(`<details class="master"${M.code === openMaster || ms.length === 1 ? ' open' : ''}><summary><span class="code">${esc(M.code)}</span><span>${esc(M.title)}</span><span class="cnt2">${k}/${M.rules.length}</span></summary></details>`);
-    M.rules.forEach(r => d.append(ruleEl(r, false)));
-    m.append(d);
-    if (M.code === openMaster) setTimeout(() => d.scrollIntoView({ block: 'start' }), 50);
-  });
-}
-
 // ================= PLAYBOOK (v1.2) =================
 function pbItems() { const out = []; (PB && PB.sections || []).forEach(s => s.chapters.forEach(c => c.items.forEach((it, i) => out.push({ s, c, it, key: c.id + '.' + i })))); return out; }
 function codeInfo(code) {
-  if (RULE[code]) { const r = RULE[code]; const M = MASTER[r.master]; return { code, text: r.text, title: M.title, fam: M.family, master: M.code }; }
+  if (RULE[code]) { const r = RULE[code]; const M = MASTER[r.master]; return { code, text: r.text, title: M.title, fam: M.family, master: M.code, rule: r }; }
   if (MASTER[code]) { const M = MASTER[code]; return { code, text: M.title, title: M.title, fam: M.family, master: M.code }; }
   return null;
 }
@@ -413,10 +494,10 @@ function pbItemEl(it, ctx) {
   const el = h(`<div class="pb-item">
     ${ctx ? `<div class="rc">${esc(ctx)}</div>` : ''}
     <div class="pb-t">${esc(it.title)}</div>
-    <p>${esc(it.text)}</p>
-    ${it.example ? `<div class="pb-ex"><b>Example.</b> ${esc(it.example)}</div>` : ''}
-    ${it.codes && it.codes.length ? '<div class="pb-codes"><span class="lab">Backed by</span></div>' : '<div class="pb-codes"><span class="lab muted">Coach\'s judgement</span></div>'}
-    <div class="pb-rules"></div></div>`);
+    ${it.explain ? explainHTML(it) : `<p>${esc(it.text)}</p>
+    ${it.example ? `<div class="pb-ex"><b>Example.</b> ${esc(it.example)}</div>` : ''}`}
+    <div class="backed">${it.codes && it.codes.length ? '<div class="pb-codes"><span class="lab">Backed by</span></div>' : '<div class="pb-codes"><span class="lab muted">Coach\'s judgement</span></div>'}
+    <div class="pb-rules"></div></div></div>`);
   const row = $('.pb-codes', el), box = $('.pb-rules', el);
   (it.codes || []).forEach(code => {
     const info = codeInfo(code); if (!info) return;
@@ -425,8 +506,8 @@ function pbItemEl(it, ctx) {
       const ex = box.querySelector(`[data-c="${code}"]`);
       if (ex) { ex.remove(); b.classList.remove('on'); return; }
       b.classList.add('on');
-      const r = h(`<div class="rule" data-c="${esc(code)}"><div class="rc">${esc(code)} · ${esc(info.title)}</div><p>${esc(info.text)}</p>
-        <div class="acts"><a class="mini" href="#/study/${encodeURIComponent(info.fam)}/${encodeURIComponent(info.master)}">Open in Study</a></div></div>`);
+      const r = h(`<div class="rule" data-c="${esc(code)}"><div class="rc">${esc(code)} · ${esc(info.title)}</div>${info.rule ? explainHTML(info.rule) : `<p>${esc(info.text)}</p>`}
+        <div class="acts"><a class="mini" href="#/study/${encodeURIComponent(info.fam)}/${encodeURIComponent(info.master)}">Open rule ›</a></div></div>`);
       box.append(r);
     };
     row.append(b);
@@ -462,7 +543,7 @@ function viewPlaybook(m, args) {
     const s = q.value.trim().toLowerCase(); store.set('qPB', q.value); out.innerHTML = '';
     if (s.length >= 2) {
       const words = s.split(/\s+/);
-      const hits = pbItems().filter(x => { const t = (x.it.title + ' ' + x.it.text + ' ' + (x.it.example || '') + ' ' + x.c.title + ' ' + x.s.title).toLowerCase(); return words.every(w => t.includes(w)); });
+      const hits = pbItems().filter(x => { const t = (x.it.title + ' ' + x.it.text + ' ' + (x.it.example || '') + ' ' + (x.it.explain ? Object.values(x.it.explain).join(' ') : '') + ' ' + x.c.title + ' ' + x.s.title).toLowerCase(); return words.every(w => t.includes(w)); });
       out.append(h(`<p class="muted">${hits.length} tips</p>`));
       hits.slice(0, 60).forEach(x => out.append(pbItemEl(x.it, x.s.title + ' › ' + x.c.title)));
       return;
@@ -544,33 +625,32 @@ function fichaCard(f, compact) {
     ${f.stack_min != null ? `<span class="bd">${f.stack_min === f.stack_max ? f.stack_min : f.stack_min + '-' + f.stack_max}bb</span>` : ''}</div></a>`);
 }
 // ---- ruta de estudio ordenada (v1.3) ----
-const PATH_SECTIONS = [
+const PATH_SECTIONS = [ // v1.4: 8 topic groups (Study merged into Lessons)
   ['fund', 'Fundamentals', 'Bet or check, ranges, stack depth, sizing and study method.'],
-  ['pre', 'Preflop', 'Opening, blind defence, 3-bets, squeezes, limps.'],
-  ['short', 'Short stacks', 'Push/fold, rejams, non-all-in raises, heads-up.'],
+  ['pre', 'Preflop & short stacks', 'Opening, blind defence, 3-bets, squeezes, limps, push/fold, heads-up.'],
   ['flop', 'Flop', 'C-bets, 3-bet pots, check-raises, defence, leads.'],
-  ['turn', 'Turn', 'Barrels, probes, turn leads and sizing.'],
-  ['river', 'River', 'Value, bluffs, bluff-catching, blockers.'],
+  ['later', 'Turn & river', 'Barrels, probes, sizing, value bets, bluffs, bluff-catching, blockers.'],
   ['mw', 'Multiway', 'Pots with three or more players.'],
   ['exp', 'Exploits & population', 'How the pool plays and how to punish it.'],
-  ['icm', 'ICM & final tables', 'Bubble, pay jumps, coverage, final tables.'],
-  ['pko', 'PKO / bounties', 'Bounty maths and coverage.'],
+  ['tour', 'ICM & PKO', 'Bubble, pay jumps, coverage, final tables, bounties.'],
   ['mental', 'Mental game', 'Focus, tilt, variance, study habits.'],
 ];
-const FAM_SEC = { BET: 'fund', RANGE: 'fund', SPR: 'fund', METHOD: 'fund', SIZE: 'fund', PF: 'pre', PUSH: 'short', HU: 'short', CB: 'flop', '3BP': 'flop', XR: 'flop', DEF: 'flop', DONK: 'turn', BARREL: 'turn', RBLUFF: 'river', RVALUE: 'river', BCATCH: 'river', BLOCK: 'river', MW: 'mw', EXPLOIT: 'exp', ICM: 'icm', PKO: 'pko', MENTAL: 'mental' };
-const MASTER_SEC = { 'DONK.1': 'flop', 'DONK.4': 'flop', 'SIZE.5': 'turn', 'XR.4': 'turn' };
+const FAM_SEC = { BET: 'fund', RANGE: 'fund', SPR: 'fund', METHOD: 'fund', SIZE: 'fund', PF: 'pre', PUSH: 'pre', HU: 'pre', CB: 'flop', '3BP': 'flop', XR: 'flop', DEF: 'flop', DONK: 'later', BARREL: 'later', RBLUFF: 'later', RVALUE: 'later', BCATCH: 'later', BLOCK: 'later', MW: 'mw', EXPLOIT: 'exp', ICM: 'tour', PKO: 'tour', MENTAL: 'mental' };
+const MASTER_SEC = { 'DONK.1': 'flop', 'DONK.4': 'flop', 'SIZE.5': 'later', 'XR.4': 'later' };
+const masterGroup = (M) => MASTER_SEC[M.code] || FAM_SEC[M.family] || 'fund';
+const groupName = (id) => (PATH_SECTIONS.find(x => x[0] === id) || [id, id])[1];
 const COURSE_ORD = { Pads: 0, BBZ: 1, GTOW: 2, SPS: 3 };
 function pathSection(f) {
   if (f.types.includes('Mental')) return 'mental';
-  if (f.types.includes('PKO')) return 'pko';
+  if (f.types.includes('PKO')) return 'tour';
   const cnt = {};
   (f.masters || []).forEach(mc => { const sec = MASTER_SEC[mc] || FAM_SEC[mc.split('.')[0]]; if (sec) cnt[sec] = (cnt[sec] || 0) + 1; });
   (f.codes || []).forEach(c => { const sec = FAM_SEC[c.split('.')[0]]; if (sec) cnt[sec] = (cnt[sec] || 0) + 0.25; });
   let best = null; for (const k in cnt) if (best == null || cnt[k] > cnt[best]) best = k;
   if (best) return best;
   const st = f.street || [];
-  if (st.includes('ICM')) return 'icm'; if (st.includes('Multiway')) return 'mw'; if (st.includes('River')) return 'river';
-  if (st.includes('Turn')) return 'turn'; if (st.includes('Flop')) return 'flop'; if (st.includes('Preflop')) return 'pre'; return 'fund';
+  if (st.includes('ICM')) return 'tour'; if (st.includes('Multiway')) return 'mw'; if (st.includes('River')) return 'later';
+  if (st.includes('Turn')) return 'later'; if (st.includes('Flop')) return 'flop'; if (st.includes('Preflop')) return 'pre'; return 'fund';
 }
 let PATH = null;
 function pathList() {
@@ -589,7 +669,7 @@ function viewPath(m) {
   const nextF = L.find(f => !DONE.has(f.id));
   m.append(h('<a class="back" href="#/fichas">‹ Lessons</a>'));
   m.append(h(`<div class="card"><h2>Study path</h2>
-    <p class="muted" style="margin:0 0 10px">All ${L.length} lessons in a sensible order: fundamentals → preflop → short stacks → flop → turn → river → multiway → exploits → ICM → PKO → mental game. Inside each block, core lessons come first. Mark each lesson as studied and the app remembers where you are.</p>
+    <p class="muted" style="margin:0 0 10px">All ${L.length} lessons in a sensible order: fundamentals → preflop & short stacks → flop → turn & river → multiway → exploits → ICM & PKO → mental game. Inside each block, core lessons come first. Mark each lesson as studied and the app remembers where you are.</p>
     <div class="pbar big"><div style="width:${100 * DONE.size / Math.max(1, L.length)}%"></div></div>
     <p style="margin:8px 0"><b>${[...DONE].filter(id => FBY[id]).length}</b> of ${L.length} studied</p>
     ${nextF ? `<a class="btn" href="#/ficha/${encodeURIComponent(nextF.id)}" id="cont">▶ ${DONE.size ? 'Continue' : 'Start'}: ${esc(nextF.title)}</a>` : '<p>🎉 You have studied every lesson.</p>'}</div>`));
@@ -609,42 +689,121 @@ function viewPath(m) {
     m.append(d);
   });
 }
+// ---- Lessons = lessons + rules in 8 topic groups (v1.4: Study merged here) ----
+const LS = Object.assign({ grp: 'all', view: 'lessons', open: null }, store.get('ls', {}));
+const LEXP = new Set();   // expanded rows (kept in memory so Back returns to the same place)
+const saveLS = () => store.set('ls', { grp: LS.grp, view: LS.view });
+const lessonGroup = (f) => { pathList(); return f.sec; };
+function compactLesson(f, list) {
+  const P = parseFicha(f); const key = 'L:' + f.id;
+  const el = h(`<div class="lrow${DONE.has(f.id) ? ' done' : ''}">
+    <div class="lhead"><span class="ck">${DONE.has(f.id) ? '✓' : ''}</span>
+      <div class="lt">${FAV.has(f.id) ? '★ ' : ''}${esc(f.title)}<small>${esc(f.course)} · ${esc(f.spot).slice(0, 110)}</small></div>
+      <span class="bd ${esc(f.value)}">${f.value === 'A' ? 'Core' : f.value === 'B' ? 'Useful' : 'Intro'}</span>
+      <div class="lacts"><button class="mini xp">${LEXP.has(key) ? 'Collapse' : 'Expand'}</button><a class="mini on" href="#/ficha/${encodeURIComponent(f.id)}">Study ›</a></div></div>
+    <div class="lbody"></div></div>`);
+  const body = $('.lbody', el);
+  const paint = () => {
+    body.innerHTML = '';
+    if (!LEXP.has(key)) return;
+    if (P.rule) body.append(h(`<div class="rulebox small">${esc(P.rule)}</div>`));
+    if (P.why) body.append(h(`<p class="lwhy"><b>Why.</b> ${esc(P.why)}</p>`));
+    if (P.key.length) body.append(h(`<ul class="lkey">${P.key.slice(0, 4).map(k => `<li>${esc(k)}</li>`).join('')}</ul>`));
+    body.append(h(`<div class="row"><a class="btn" href="#/ficha/${encodeURIComponent(f.id)}">Study the full lesson ›</a></div>`));
+  };
+  $('.xp', el).onclick = () => { LEXP.has(key) ? LEXP.delete(key) : LEXP.add(key); $('.xp', el).textContent = LEXP.has(key) ? 'Collapse' : 'Expand'; paint(); };
+  el.querySelectorAll('a[href^="#/ficha/"]').forEach(a => a.addEventListener('click', () => { lastList = list; store.set('fromPath', false); }));
+  paint();
+  return el;
+}
+function compactMaster(M) {
+  const key = 'M:' + M.code;
+  const k = M.rules.filter(r => KNOWN.has(r.code)).length;
+  const el = h(`<div class="lrow mrow" id="m-${esc(M.code)}">
+    <div class="lhead"><span class="code">${esc(M.code)}</span>
+      <div class="lt">${esc(M.title)}<small>${esc(famName(M.family))} · ${M.rules.length} rules · mastered ${k}</small></div>
+      <div class="lacts"><button class="mini xp">${LEXP.has(key) ? 'Collapse' : 'Expand / Study'}</button></div></div>
+    <div class="lbody"></div></div>`);
+  const body = $('.lbody', el);
+  const paint = () => { body.innerHTML = ''; if (LEXP.has(key)) { const box = h('<div class="master" style="margin-top:8px"></div>'); M.rules.forEach(r => box.append(ruleEl(r, false))); body.append(box); } };
+  $('.xp', el).onclick = () => { LEXP.has(key) ? LEXP.delete(key) : LEXP.add(key); $('.xp', el).textContent = LEXP.has(key) ? 'Collapse' : 'Expand / Study'; paint(); };
+  paint();
+  return el;
+}
 function viewFichas(m) {
+  const L0 = pathList();
+  if (LS.open) { const M = MASTER[LS.open]; if (M) { LS.view = 'rules'; LS.grp = masterGroup(M); LEXP.add('M:' + M.code); } }
   m.append(h('<h2>Lessons</h2>'));
-  const L0 = pathList(); const nf = L0.find(f => !DONE.has(f.id));
+  const nf = L0.find(f => !DONE.has(f.id));
   const pc = h(`<div class="card pathcard"><div><b>📖 Study path</b> — every lesson in order, with your progress saved.<div class="pbar" style="margin-top:6px"><div style="width:${100 * DONE.size / Math.max(1, L0.length)}%"></div></div>
     <small class="muted">${DONE.size} of ${L0.length} studied${nf ? ' · next: ' + esc(nf.title) : ''}</small></div>
-    <div class="row"><a class="btn" href="#/path">Open study path</a>${nf ? `<a class="btn ghost" id="pcont" href="#/ficha/${encodeURIComponent(nf.id)}">▶ Continue</a>` : ''}</div></div>`);
+    <div class="row"><a class="btn ghost" href="#/path">Open path</a>${nf ? `<a class="btn" id="pcont" href="#/ficha/${encodeURIComponent(nf.id)}">▶ Continue</a>` : ''}</div></div>`);
   m.append(pc); const pco = $('#pcont', pc); if (pco) pco.onclick = () => { lastList = L0; store.set('fromPath', true); };
-  m.append(h('<p class="muted" style="margin:14px 0 6px">Or search and filter freely:</p>'));
-  const q = h(`<input class="search" placeholder="Search: ‘squeeze’, ‘K72’, ‘river overbet’…" value="${esc(FF.q)}">`);
-  m.append(q);
+  // tags (8 groups)
+  const masters = PR.masters || [];
+  const cntL = (g) => L0.filter(f => g === 'all' || f.sec === g).length;
+  const cntR = (g) => masters.filter(M => g === 'all' || masterGroup(M) === g).reduce((a, M) => a + M.rules.length, 0);
+  const tags = h('<div class="chips tags"></div>');
+  [['all', 'All topics'], ...PATH_SECTIONS.map(x => [x[0], x[1]])].forEach(([id, name]) => {
+    const b = h(`<button class="chip small${LS.grp === id ? ' on' : ''}">${esc(name)} <span class="cnt">${LS.view === 'rules' ? cntR(id) : cntL(id)}</span></button>`);
+    b.onclick = () => { LS.grp = id; LS.open = null; saveLS(); rerender(); }; tags.append(b);
+  });
+  m.append(tags);
+  const seg = h(`<div class="seg"><button data-v="lessons">🗂️ Lessons</button><button data-v="rules">📐 Rules</button></div>`);
+  seg.querySelectorAll('button').forEach(b => { b.classList.toggle('on', b.dataset.v === LS.view); b.onclick = () => { LS.view = b.dataset.v; LS.open = null; saveLS(); rerender(); }; });
+  const top = h('<div class="ltools"></div>'); top.append(seg);
+  const q = h(`<input class="search" placeholder="${LS.view === 'rules' ? 'Search rules: ‘bubble’, ‘check-raise’, ‘blockers’…' : 'Search lessons: ‘squeeze’, ‘K72’, ‘river overbet’…'}" value="${esc(LS.view === 'rules' ? store.get('qRule', '') : FF.q)}">`);
+  top.append(q); m.append(top);
+  const grpDesc = PATH_SECTIONS.find(x => x[0] === LS.grp);
+  if (grpDesc) m.append(h(`<p class="muted" style="margin:6px 2px 0">${esc(grpDesc[2])}</p>`));
+  let filt = null;
+  if (LS.view === 'lessons') {
+    const nf2 = [FF.type, FF.street, FF.stack, FF.value].reduce((a, x) => a + x.length, 0) + (FF.fav ? 1 : 0);
+    const det = h(`<details class="morefilt"${nf2 ? ' open' : ''}><summary>More filters${nf2 ? ` (${nf2} on)` : ''}</summary><div class="filters"></div></details>`);
+    filt = $('.filters', det); m.append(det);
+  }
+  const list = h('<div class="llist"></div>'); m.append(list);
   const types = [...new Set(FICHAS.flatMap(f => f.types))];
   const streets = ['Preflop', 'Flop', 'Turn', 'River', 'Multiway', 'ICM', 'General'].filter(s => FICHAS.some(f => f.street.includes(s)));
-  const filt = h('<div class="filters"></div>'); m.append(filt);
-  const list = h('<div class="flist"></div>'); m.append(list);
   const toggle = (arr, v) => { const i = arr.indexOf(v); i >= 0 ? arr.splice(i, 1) : arr.push(v); store.set('ff', FF); paintF(); paintL(); };
   const paintF = () => {
-    filt.innerHTML = '';
+    if (!filt) return; filt.innerHTML = '';
     const row = (lab, vals, arr, labf = x => x) => { const r = chipRow(vals, arr, labf, v => toggle(arr, v)); r.prepend(h(`<span class="lab">${lab}</span>`)); r.querySelectorAll('.chip').forEach(c => c.classList.add('small')); filt.append(r); };
-    row('Type', types, FF.type);
-    row('Street', streets, FF.street);
-    row('Stack', Object.keys(STACK_BANDS), FF.stack);
+    row('Type', types, FF.type); row('Street', streets, FF.street); row('Stack', Object.keys(STACK_BANDS), FF.stack);
     row('Value', ['A', 'B', 'C'], FF.value, v => ({ A: 'A · Core', B: 'B · Useful', C: 'C · Intro' }[v]));
     const r = h('<div class="chips"></div>');
     const fb = h(`<button class="chip small${FF.fav ? ' on' : ''}">★ Favourites</button>`); fb.onclick = () => { FF.fav = !FF.fav; store.set('ff', FF); paintF(); paintL(); };
     const cl = h('<button class="chip small">Clear filters</button>'); cl.onclick = () => { FF.type = []; FF.street = []; FF.value = []; FF.stack = []; FF.fav = false; FF.q = ''; q.value = ''; store.set('ff', FF); paintF(); paintL(); };
     r.append(fb, cl); filt.append(r);
   };
+  const groupsToShow = LS.grp === 'all' ? PATH_SECTIONS.map(x => x[0]) : [LS.grp];
   const paintL = () => {
-    lastList = FICHAS.filter(fichaMatches); store.set('fromPath', false);
     list.innerHTML = '';
-    list.append(h(`<p class="muted" style="margin:0">${lastList.length} lessons</p>`));
-    lastList.slice(0, 120).forEach(f => list.append(fichaCard(f)));
-    if (lastList.length > 120) list.append(h('<p class="muted">Narrow the search to see the rest.</p>'));
+    if (LS.view === 'lessons') {
+      const shown = L0.filter(f => groupsToShow.includes(f.sec) && fichaMatches(f));
+      lastList = shown; store.set('fromPath', false);
+      list.append(h(`<p class="muted" style="margin:8px 2px">${shown.length} lessons</p>`));
+      groupsToShow.forEach(g => {
+        const fs = shown.filter(f => f.sec === g); if (!fs.length) return;
+        if (groupsToShow.length > 1) list.append(h(`<div class="ghead">${esc(groupName(g))} <span class="muted">${fs.filter(f => DONE.has(f.id)).length}/${fs.length}</span></div>`));
+        fs.forEach(f => list.append(compactLesson(f, shown)));
+      });
+    } else {
+      const s = q.value.trim().toLowerCase();
+      const words = s.length >= 2 ? s.split(/\s+/) : [];
+      let n = 0;
+      groupsToShow.forEach(g => {
+        const ms = masters.filter(M => masterGroup(M) === g && (!words.length || M.rules.some(r => { const t = (r.text + ' ' + M.title + ' ' + r.code).toLowerCase(); return words.every(w => t.includes(w)); })));
+        if (!ms.length) return; n += ms.length;
+        if (groupsToShow.length > 1) list.append(h(`<div class="ghead">${esc(groupName(g))} <span class="muted">${ms.length} master rules</span></div>`));
+        ms.forEach(M => { if (words.length) LEXP.add('M:' + M.code); list.append(compactMaster(M)); });
+      });
+      list.prepend(h(`<p class="muted" style="margin:8px 2px">${n} master rules${words.length ? ' match' : ''} · tap <b>Expand / Study</b> to see the rules, mark them as mastered and open the lessons behind them.</p>`));
+    }
   };
-  q.oninput = () => { FF.q = q.value; store.set('ff', FF); paintL(); };
+  q.oninput = () => { if (LS.view === 'rules') store.set('qRule', q.value); else { FF.q = q.value; store.set('ff', FF); } paintL(); };
   paintF(); paintL();
+  if (LS.open) { const t = document.getElementById('m-' + LS.open); LS.open = null; if (t) setTimeout(() => t.scrollIntoView({ block: 'start' }), 60); }
 }
 function viewFicha(m, [id]) {
   const f = FBY[id]; if (!f) return go('#/fichas');
@@ -661,8 +820,8 @@ function viewFicha(m, [id]) {
     <div class="badges"><span class="bd ${esc(f.value)}">${f.value === 'A' ? 'Core' : f.value === 'B' ? 'Useful' : 'Intro'}</span>
       ${f.types.map(t => `<span class="bd">${esc(t)}</span>`).join('')}${f.street.map(t => `<span class="bd">${esc(t)}</span>`).join('')}
       ${f.category.map(t => `<span class="bd">${esc(t)}</span>`).join('')}</div>
-    ${P.rule ? `<div class="sec"><h3>Rule</h3><div class="rulebox">${esc(P.rule)}</div></div>` : ''}
-    ${P.why ? `<div class="sec"><h3>Why</h3><p style="line-height:1.55;margin:0">${esc(P.why)}</p></div>` : ''}
+    ${f.explain ? `<div class="sec"><h3>The lesson, explained</h3>${explainHTML({ explain: f.explain, text: (P.rule ? 'Rule: ' + P.rule : '') + (P.why ? '  Why: ' + P.why : '') })}</div>` : `${P.rule ? `<div class="sec"><h3>Rule</h3><div class="rulebox">${esc(P.rule)}</div></div>` : ''}
+    ${P.why ? `<div class="sec"><h3>Why</h3><p style="line-height:1.55;margin:0">${esc(P.why)}</p></div>` : ''}`}
     ${P.key.length ? `<div class="sec card"><h3>Key points</h3><ul>${P.key.map(k => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
     ${P.numbers ? `<div class="sec card"><h3>Numbers</h3><p style="line-height:1.55;margin:0">${esc(P.numbers)}</p></div>` : ''}
     ${MD.tables.length ? `<div class="sec" id="tbls"><h3>Tables from the video (${MD.tables.length})</h3></div>` : ''}
@@ -681,7 +840,7 @@ function viewFicha(m, [id]) {
     const ex = $('#exs'); ex.append(h(`<h3>Exercises (${P.ex.length}) — think first, then tap to see the answer</h3>`));
     P.ex.forEach(e => { const c = h(`<div class="ex"><div class="q">${esc(e.q)}</div>${e.a ? `<div class="a">→ ${esc(e.a)}</div><button class="mini">Show answer</button>` : ''}</div>`);
       const b = $('button', c); if (b) b.onclick = () => { c.classList.add('open'); b.remove(); }; ex.append(c);
-      const rl = rangeLink(e.q); if (rl && e.a) { const rb = h(`<button class="mini rl">See ${esc(POS_LABEL[rl.pos])} ${rl.stack}bb ranges</button>`); rb.onclick = () => { RS.mode = 'study'; RS.pos = rl.pos; RS.stack = rl.stack; RS.file = null; store.set('rs', RS); go('#/ranges'); }; $('.a', c).append(rb); } });
+      const rl = rangeLink(e.q); if (rl && e.a) { const rb = h(`<button class="mini rl">See ${esc(POS_LABEL[rl.pos])} ${rl.stack}bb ranges</button>`); rb.onclick = () => openRangeModal(rl.pos, rl.stack); $('.a', c).append(rb); } });
     if (P.rule) ex.append(h(`<p class="muted" style="font-size:13px;margin-top:10px">The answers follow the lesson's rule: ${esc(P.rule)}</p>`));
   }
   if (f.codes.length) {
@@ -799,11 +958,11 @@ function viewStack(m, args) {
   m.append(lst);
 }
 function rulesBox(codes) {
-  const box = h('<div><div class="pb-codes"><span class="lab">Backed by</span></div><div class="pb-rules"></div></div>');
+  const box = h('<div class="backed"><div class="pb-codes"><span class="lab">Backed by</span></div><div class="pb-rules"></div></div>');
   const row = $('.pb-codes', box), rb = $('.pb-rules', box);
   codes.forEach(code => { const info = codeInfo(code); if (!info) return; const b = h(`<button class="mini">${esc(code)}</button>`);
     b.onclick = () => { const ex = rb.querySelector(`[data-c="${code}"]`); if (ex) { ex.remove(); b.classList.remove('on'); return; } b.classList.add('on');
-      rb.append(h(`<div class="rule" data-c="${esc(code)}"><div class="rc">${esc(code)} · ${esc(info.title)}</div><p>${esc(info.text)}</p><div class="acts"><a class="mini" href="#/study/${encodeURIComponent(info.fam)}/${encodeURIComponent(info.master)}">Open in Study</a></div></div>`)); };
+      rb.append(h(`<div class="rule" data-c="${esc(code)}"><div class="rc">${esc(code)} · ${esc(info.title)}</div>${info.rule ? explainHTML(info.rule) : `<p>${esc(info.text)}</p>`}<div class="acts"><a class="mini" href="#/study/${encodeURIComponent(info.fam)}/${encodeURIComponent(info.master)}">Open rule ›</a></div></div>`)); };
     row.append(b); });
   return box;
 }
@@ -920,41 +1079,58 @@ function viewRanges(m) {
   if (RS.mode === 'study') rangesStudy(m); else if (RS.mode === 'evo') compareEvo(m); else if (RS.mode === 'pos') comparePos(m); else compareDuo(m);
 }
 function rangesStudy(m) {
-  if (!BY[RS.pos]) RS.pos = POS.find(p => BY[p]);
-  if (!BY[RS.pos][RS.stack]) RS.stack = stacksOf(RS.pos)[0];
-  const list = BY[RS.pos][RS.stack];
-  const cur = list.find(e => e.file === RS.file) || list[0];
-  RS.file = cur.file; store.set('rs', RS);
-  m.append(chipRow(POS, RS.pos, p => POS_LABEL[p], p => { RS.pos = p; RS.file = null; rerender(); }, p => !BY[p]));
+  rangeStudyPanel(m, RS, () => { store.set('rs', RS); rerender(); }, false);
+}
+const RVMODE = { v: store.get('rvmode', 'smart') };
+// Visor de estudio reutilizable: en la página Ranges (S = RS) o dentro de un modal (S = estado local)
+function rangeStudyPanel(m, S, onChange, inModal) {
+  if (!BY[S.pos]) S.pos = POS.find(p => BY[p]);
+  if (!BY[S.pos][S.stack]) { const st = stacksOf(S.pos); S.stack = st.reduce((a, b) => Math.abs(b - S.stack) < Math.abs(a - S.stack) ? b : a, st[0]); }
+  const list = BY[S.pos][S.stack];
+  const cur = list.find(e => e.file === S.file) || list[0];
+  S.file = cur.file;
+  m.append(chipRow(POS, S.pos, p => POS_LABEL[p], p => { S.pos = p; S.file = null; onChange(); }, p => !BY[p]));
   m.append(h('<div style="height:8px"></div>'));
-  m.append(chipRow(allStacks(), RS.stack, s => s + 'bb', s => { RS.stack = s; RS.file = null; rerender(); }, s => !BY[RS.pos][s]));
+  m.append(chipRow(allStacks(), S.stack, s => s + 'bb', s => { S.stack = s; S.file = null; onChange(); }, s => !BY[S.pos][s]));
   m.append(h('<div style="height:10px"></div>'));
-  m.append(tableLine(RS.pos, list, cur, e => { RS.file = e.file; store.set('rs', RS); rerender(); }));
+  m.append(tableLine(S.pos, list, cur, e => { S.file = e.file; onChange(); }));
   const viewer = h(`<div class="viewer"><div class="viewer-head"><div class="viewer-title">${esc(fullLabel(cur))}</div>
-    <div class="nav-row"><button class="icon-btn" id="prev">‹</button><button class="icon-btn" id="next">›</button></div></div>
-    <div class="frame"><img id="study-img" alt=""></div>
-    <p class="muted" style="font-size:13px">Tap the image to enlarge it. Swipe to change range.</p>
-    <div class="row"><button class="mini" id="toA">Use as A in Face to face</button><button class="mini" id="toB">Use as B</button></div></div>`);
+    <div class="nav-row"><button class="mini" id="rvm">${RVMODE.v === 'smart' ? 'Full screenshot' : 'Hands + actions'}</button><button class="icon-btn" id="prev">‹</button><button class="icon-btn" id="next">›</button></div></div>
+    <div class="rvwrap"></div>
+    <p class="muted" style="font-size:13px">Double-tap the range to view it large. Swipe or use ‹ › to change range. The view fits your screen; rotate the iPad for an even bigger grid.</p>
+    ${inModal ? '' : '<div class="row"><button class="mini" id="toA">Use as A in Face to face</button><button class="mini" id="toB">Use as B</button></div>'}</div>`);
   m.append(viewer);
-  setImg($('#study-img'), cur.file); $('#study-img').onclick = () => openLightbox(cur);
-  $('#toA').onclick = () => { RS.a = cur.file; RS.mode = 'duo'; store.set('rs', RS); rerender(); };
-  $('#toB').onclick = () => { RS.b = cur.file; RS.mode = 'duo'; store.set('rs', RS); rerender(); };
-  const mv = (d) => { const i = list.indexOf(cur); RS.file = list[(i + d + list.length) % list.length].file; store.set('rs', RS); rerender(); };
-  $('#prev').onclick = () => mv(-1); $('#next').onclick = () => mv(1);
+  const avail = inModal ? () => Math.max(260, ($('#m-body') ? $('#m-body').clientHeight : window.innerHeight) - 24) : undefined;
+  const rv = rangeView(cur, { mode: () => RVMODE.v, avail, onDouble: () => openLightbox(cur) });
+  $('.rvwrap', viewer).append(rv);
+  $('#rvm', viewer).onclick = () => { RVMODE.v = RVMODE.v === 'smart' ? 'full' : 'smart'; store.set('rvmode', RVMODE.v); $('#rvm', viewer).textContent = RVMODE.v === 'smart' ? 'Full screenshot' : 'Hands + actions'; rv._fit(); };
+  if (!inModal) {
+    $('#toA', viewer).onclick = () => { RS.a = cur.file; RS.mode = 'duo'; store.set('rs', RS); rerender(); };
+    $('#toB', viewer).onclick = () => { RS.b = cur.file; RS.mode = 'duo'; store.set('rs', RS); rerender(); };
+  }
+  const mv = (d) => { const i = list.indexOf(cur); S.file = list[(i + d + list.length) % list.length].file; onChange(); };
+  $('#prev', viewer).onclick = () => mv(-1); $('#next', viewer).onclick = () => mv(1);
   let x0 = null;
-  viewer.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
-  viewer.addEventListener('touchend', e => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 60) mv(dx < 0 ? 1 : -1); x0 = null; }, { passive: true });
+  rv.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+  rv.addEventListener('touchend', e => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 60) mv(dx < 0 ? 1 : -1); x0 = null; }, { passive: true });
+}
+function openRangeModal(pos, stack) {
+  const S = { pos, stack, file: null };
+  const paint = () => openModal(`Ranges · ${POS_LABEL[S.pos]} · ${S.stack}bb`, body => rangeStudyPanel(body, S, paint, true));
+  paint();
 }
 let SEL = [];
 function tiles(m, entries, labelFn) {
-  m.append(h('<p class="muted" style="font-size:13px;margin:0 0 8px">Tap one range to view it large, or tap two (A and B) and press <b>A vs B</b> to compare them face to face.</p>'));
+  m.append(h('<p class="muted" style="font-size:13px;margin:0 0 8px"><b>Double-tap</b> a range to view it large. Tap two (A and B) and press <b>A vs B</b> to compare them face to face.</p>'));
   const g = h('<div class="grid"></div>');
   const bar = h('<div class="bar"><button class="btn ghost" id="cmp-big">View large</button><button class="btn" id="cmp-go">⇄ A vs B</button></div>');
   const paintBar = () => { $('#cmp-big', bar).disabled = SEL.length !== 1; $('#cmp-go', bar).disabled = SEL.length !== 2; };
   entries.forEach(e => { const t = h(`<button class="tile"><div class="lbl"><span>${esc(labelFn(e))}</span><span class="badge" style="display:none"></span></div><div class="frame"><img alt=""></div></button>`);
     setImg($('img', t), e.file);
     t._paint = () => { const i = SEL.indexOf(e.file); t.classList.toggle('sel', i >= 0); const b = $('.badge', t); b.textContent = i === 0 ? 'A' : i === 1 ? 'B' : ''; b.style.display = i >= 0 ? '' : 'none'; };
-    t.onclick = () => { const i = SEL.indexOf(e.file); if (i >= 0) SEL.splice(i, 1); else { SEL.push(e.file); if (SEL.length > 2) SEL.shift(); } g.querySelectorAll('.tile').forEach(x => x._paint()); paintBar(); };
+    let snap = null;
+    onTaps(t, () => { snap = SEL.slice(); const i = SEL.indexOf(e.file); if (i >= 0) SEL.splice(i, 1); else { SEL.push(e.file); if (SEL.length > 2) SEL.shift(); } g.querySelectorAll('.tile').forEach(x => x._paint()); paintBar(); },
+      () => { if (snap) SEL = snap; g.querySelectorAll('.tile').forEach(x => x._paint()); paintBar(); openLightbox(e); });
     t._paint(); g.append(t); });
   m.append(g); m.append(bar);
   $('#cmp-big', bar).onclick = () => { const e = RINDEX.find(x => x.file === SEL[0]); if (e) openLightbox(e); };
@@ -993,12 +1169,13 @@ function compareDuo(m) {
     m.append(d); setImg($('#ia', d), ea.file); setImg($('#ib', d), eb.file);
     const upd = () => { const v = $('#sl', d).value; $('#over', d).style.clipPath = `inset(0 ${100 - v}% 0 0)`; $('#sline', d).style.left = `calc(${v}% - 1px)`; };
     $('#sl', d).oninput = upd; upd();
+    onTaps($('.slider-wrap', d), null, () => openLightbox(Number($('#sl', d).value) >= 50 ? ea : eb));
   } else {
     const d = h(`<div class="${RS.view === 'side' ? 'duo' : ''}" style="margin-top:14px">
       <div><div class="viewer-title"><span class="ab">A</span>${esc(fullLabel(ea))}</div><div class="frame"><img id="ia" alt=""></div></div>
       <div style="${RS.view === 'stack' ? 'margin-top:14px' : ''}"><div class="viewer-title"><span class="ab">B</span>${esc(fullLabel(eb))}</div><div class="frame"><img id="ib" alt=""></div></div></div>`);
     m.append(d); setImg($('#ia', d), ea.file); setImg($('#ib', d), eb.file);
-    $('#ia', d).onclick = () => openLightbox(ea); $('#ib', d).onclick = () => openLightbox(eb);
+    onTaps($('#ia', d), () => openLightbox(ea), () => openLightbox(ea)); onTaps($('#ib', d), () => openLightbox(eb), () => openLightbox(eb));
   }
 }
 function compareEvo(m) {
@@ -1190,7 +1367,6 @@ async function viewSettings(m) {
   let persisted = false, usage = '';
   try { persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false; } catch (e) {}
   try { if (navigator.storage && navigator.storage.estimate) { const est = await navigator.storage.estimate(); usage = (est.usage / 1048576).toFixed(0) + ' MB used'; } } catch (e) {}
-  const dark = document.body.classList.contains('dark');
   m.append(h(`<div class="card"><h2>Settings</h2>
     ${ready() ? `<p><b>${FICHAS.length}</b> lessons · <b>${Object.keys(RULE).length}</b> rules · <b>${RINDEX.length}</b> ranges${imported ? ' · imported on ' + new Date(imported).toLocaleDateString('en-GB') : ''}.</p>
     <p class="muted">Data built: ${esc(MAN && MAN.built || '')} · Playbook: ${PB ? pbItems().length + ' tips' : 'not in this zip'} · App v${VERSION}</p>` : '<p>No data imported yet.</p>'}
@@ -1198,7 +1374,6 @@ async function viewSettings(m) {
     <div class="row" style="margin-top:14px">
       <button class="btn" id="s-imp">${ready() ? 'Re-import data' : 'Import data'}</button>
       <button class="btn" id="s-med">${mediaN ? 'Re-import course images' : 'Import course images'}</button>
-      <button class="btn ghost" id="s-dark">${dark ? '☀️ Light mode' : '🌙 Dark mode'}</button>
     </div>
     <p class="muted" style="font-size:13px">Course images (PokerMasterclassCoach_MEDIA.zip): ${mediaN ? '<b>' + mediaN + '</b> images imported' + (mOf ? ` · parts ${mDone.join(', ')} of ${mOf}${mDone.length >= mOf ? ' ✓' : ' — import the missing parts'}` : '') : 'not imported yet — import the PokerMasterclassCoach_MEDIA_1ofN … NofN zips one by one (each adds to the previous ones).'}</p>
     <h3>Progress</h3>
@@ -1209,7 +1384,6 @@ async function viewSettings(m) {
     </div>
     <p class="muted" style="font-size:12px;margin-top:18px">Poker Masterclass Coach · v${VERSION}</p></div>`));
   $('#s-imp').onclick = runImport; $('#s-med').onclick = runImport;
-  $('#s-dark').onclick = () => { setDark(!dark); rerender(); };
   $('#s-k').onclick = () => { if (confirm('Clear all rules marked as mastered?')) { KNOWN.clear(); saveKnown(); rerender(); } };
   $('#s-p').onclick = () => { if (confirm('Clear the lessons marked as studied?')) { DONE.clear(); saveDone(); rerender(); } };
   $('#s-t').onclick = () => { if (confirm('Clear trainer progress and history?')) { for (const k in SRS) delete SRS[k]; store.set('srs', SRS); store.set('hist', []); rerender(); } };
@@ -1218,7 +1392,14 @@ async function viewSettings(m) {
 // ---------- arranque ----------
 async function boot() {
   setDark(store.get('dark', false));
-  $('#lb-close').onclick = () => $('#lightbox').classList.add('hidden');
+  $('#lb-close').onclick = () => { $('#lightbox').classList.add('hidden'); lbEntry = null; };
+  $('#lb-mode').onclick = () => { LBMODE.v = LBMODE.v === 'smart' ? 'full' : 'smart'; store.set('lbmode', LBMODE.v); lbZoom = 1; paintLB(); };
+  $('#m-close').onclick = closeModal;
+  $('#modal').addEventListener('click', ev => { if (ev.target.id === 'modal') closeModal(); });
+  $('#darkfab').onclick = () => setDark(!document.body.classList.contains('dark'));
+  $('#navback').onclick = goBack;
+  $('#navhome').onclick = () => go('#/home');
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') { if (!$('#lightbox').classList.contains('hidden')) $('#lb-close').click(); else closeModal(); } });
   $('#lb-zoom-in').onclick = () => zoomLB(0.5);
   $('#lb-zoom-out').onclick = () => zoomLB(-0.5);
   try { const d = await getMeta('data'); if (d && d.principles) loadData(d); } catch (e) { console.warn(e); }
