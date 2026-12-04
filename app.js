@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.6.1';
+const VERSION = '1.15.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -29,8 +29,12 @@ const store = {
 let dbp = null;
 function db() {
   if (!dbp) dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('pmcoach', 1);
-    r.onupgradeneeded = () => { r.result.createObjectStore('img'); r.result.createObjectStore('meta'); };
+    const r = indexedDB.open('pmcoach', 3);   // v2 (1.9.0): + 'hands' (Leak Finder) · v3 (1.11.0): + 'tours' (Bankroll)
+    r.onupgradeneeded = () => { const d = r.result;
+      if (!d.objectStoreNames.contains('img')) d.createObjectStore('img');
+      if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta');
+      if (!d.objectStoreNames.contains('hands')) d.createObjectStore('hands', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('tours')) d.createObjectStore('tours', { keyPath: 'id' }); };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
@@ -74,6 +78,9 @@ let RULE = {};             // code -> {code,text,src,fichas,master}
 let MASTER = {};           // code -> master
 let RINDEX = [];           // rangos
 let BY = {};               // BY[pos][stack] = [entries]
+let RD = null;             // rangedata.json (v1.8): measured frequencies per hand
+let RDF = {};
+let PJ = null, GLOSS = {}, KEYX = {}, CAPS = {};   // v1.13: path.json, glossary.json, keys.json, captions.json              // file -> measured range
 const ready = () => !!(PR && FICHAS.length);
 
 function loadData(d) {
@@ -87,6 +94,8 @@ function loadData(d) {
   RULE = {}; MASTER = {};
   (PR.masters || []).forEach(m => { MASTER[m.code] = m; m.rules.forEach(r => { r.master = m.code; RULE[r.code] = r; }); });
   buildRanges(d.ranges || []);
+  PJ = d.path || null; GLOSS = d.glossary || {}; KEYX = d.keys || {}; CAPS = d.captions || {}; PATH = null; GLRE = null;
+  RD = d.rangedata || null; RDF = {}; if (RD && RD.ranges) RD.ranges.forEach(r => RDF[r.file] = r);
 }
 function buildRanges(list) {
   RINDEX = list.slice().sort((a, b) => POS.indexOf(a.pos) - POS.indexOf(b.pos) || b.stack - a.stack || a.order - b.order);
@@ -164,10 +173,14 @@ async function importZip(file, onProgress) {
   const playbook = pbf ? JSON.parse(await pbf.async('string')) : null;
   const rj = zip.file(prefix + 'ranges/ranges.json');
   const ranges = rj ? JSON.parse(await rj.async('string')) : [];
+  const rdf = zip.file(prefix + 'rangedata.json');
+  const rangedata = rdf ? JSON.parse(await rdf.async('string')) : null;
+  const opt = async (n) => { const z = zip.file(prefix + n); return z ? JSON.parse(await z.async('string')) : null; };
+  const path = await opt('path.json'), glossary = await opt('glossary.json'), keys = await opt('keys.json'), captions = await opt('captions.json');
   onProgress(0.03, 'Reading lessons…');
   const fichas = {};
   for (const f of index) { const z = zip.file(prefix + f.file); if (z) fichas[f.file] = await z.async('string'); }
-  await setMeta('data', { manifest, index, principles, playbook, media, stack_spots, fichas, ranges: [] });
+  await setMeta('data', { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, ranges: [] });
   // imágenes de rangos
   await idb('img', 'readwrite', s => { const r = s.openCursor(); r.onsuccess = () => { const c = r.result; if (c) { if (!String(c.key).startsWith('media/')) c.delete(); c.continue(); } }; return null; });
   const ok = [];
@@ -182,7 +195,7 @@ async function importZip(file, onProgress) {
     await idb('img', 'readwrite', s => { chunk.forEach((e, j) => { if (blobs[j]) { s.put(blobs[j], e.file); ok.push(e); } }); });
     onProgress(0.05 + 0.95 * Math.min(1, (i + BATCH) / ranges.length), `Saving ranges… ${Math.min(ranges.length, i + BATCH)}/${ranges.length}`);
   }
-  const data = { manifest, index, principles, playbook, media, stack_spots, fichas, ranges: ok };
+  const data = { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, ranges: ok };
   await setMeta('data', data);
   await setMeta('importedAt', new Date().toISOString());
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
@@ -364,13 +377,14 @@ function route() {
     if (st.length > 60) st.splice(0, st.length - 60);
     saveNav();
   }
-  closeModal();
-  document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === (v === 'ficha' || v === 'path' ? 'fichas' : v)));
+  closeModal(); if (!(v === 'trainer' && parts[1] === 'run')) LIVEKEY = null;
+  document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === (['ficha', 'path', 'search', 'glossary'].includes(v) ? 'fichas' : v)));
   const bb = document.getElementById('navback'); if (bb) bb.disabled = st.length < 2 && v === 'home';
   const m = $('#main'); m.innerHTML = '';
-  if (v !== 'settings' && !ready()) { welcome(m); return; }
-  const views = { home: viewHome, path: viewPath, playbook: viewPlaybook, fichas: viewFichas, ficha: viewFicha, stack: viewStack, ranges: viewRanges, trainer: viewTrainer, settings: viewSettings };
+  if (v !== 'settings' && v !== 'leaks' && v !== 'bankroll' && !ready()) { welcome(m); return; }
+  const views = { home: viewHome, path: viewPath, playbook: viewPlaybook, fichas: viewFichas, ficha: viewFicha, stack: viewStack, ranges: viewRanges, trainer: viewTrainer, settings: viewSettings, search: viewSearch, glossary: viewGlossary, leaks: (mm, a) => viewLeaks(mm, a), bankroll: (mm, a) => viewBankroll(mm, a) };
   (views[v] || viewHome)(m, parts.slice(1));
+  if (['home', 'playbook', 'path'].includes(v)) glossify(m);
   if (isBack && NAV.scroll[hash] != null) { const y = NAV.scroll[hash]; const rs = () => window.scrollTo(0, y); rs(); setTimeout(rs, 80); setTimeout(rs, 350); }
   else if (!route.keepScroll) window.scrollTo(0, 0);
   route.keepScroll = false;
@@ -432,10 +446,14 @@ function viewHome(m) {
   }
   const tiles = [
     ['#/playbook', '📘', 'Playbook', 'The coach\'s own strategy: game plan, population leaks, player profiles, tournament stages and checklists.'],
-    ['#/fichas', '🗂️', 'Lessons', 'Every lesson and every rule in 8 topics: rule, why, key points, exercises. Study path and search.'],
+    ['#/path', '📖', 'Course', 'All lessons in one path: 7 levels from the language of poker to exploits, each lesson with what you will learn and why it comes now.'],
+    ['#/fichas', '🗂️', 'Lessons', 'Library: every lesson and every rule by topic, with filters.'],
+    ['#/search', '🔍', 'Search', 'Search lessons, rules, Playbook and the glossary at once.'],
     ['#/stack', '🧠', 'S.T.A.C.K.', 'The method to think through any spot, and practice solving real spots.'],
     ['#/ranges', '♠', 'Ranges', 'Range viewer by position and stack, plus comparisons.'],
-    ['#/trainer', '🎯', 'Trainer', 'Drill ranges: pick the right range, name the spot, or flashcards. Score and history.'],
+    ['#/trainer', '🎯', 'Trainer', 'Play preflop hands at a live table (fold / call / raise / all-in), pick the right range, or name the spot. Stats by position.'],
+    ['#/leaks', '🔎', 'Leak Finder', 'Import your hand histories: preflop vs the charts, postflop vs the course, Top 5 leaks and your monthly score.'],
+    ['#/bankroll', '💰', 'Bankroll', 'Your bankroll plan: dashboard, STAKES by month, max buy-in by field and results from your GG tournament summaries.'],
     ['#/settings', '⚙︎', 'Settings', 'Import data, storage and progress.'],
   ];
   const g = h('<div class="home-grid"></div>');
@@ -655,39 +673,24 @@ function pathSection(f) {
 let PATH = null;
 function pathList() {
   if (PATH) return PATH;
-  const val = { A: 0, B: 1, C: 2 };
+  FICHAS.forEach(f => { f.sec = pathSection(f); f.pl = null; });
   PATH = [];
+  if (PJ && PJ.modules) {   // v1.13: one hand-made teaching path (fase9/path.json)
+    const MODS = {}; PJ.modules.forEach(M => MODS[M.id] = M);
+    const order = PJ.levels ? PJ.levels.flatMap(L => L.modules) : PJ.modules.map(M => M.id);
+    const seen = new Set();
+    order.forEach(mid => { const M = MODS[mid]; if (!M) return; M.lessons.forEach((id, k) => { const f = FBY[id]; if (!f || seen.has(id)) return; seen.add(id);
+      f.pl = Object.assign({}, PJ.lessons[id] || {}, { mod: M, k: k + 1, kn: M.lessons.length }); PATH.push(f); }); });
+    FICHAS.forEach(f => { if (!seen.has(f.id)) PATH.push(f); });
+    return PATH;
+  }
+  const val = { A: 0, B: 1, C: 2 };
   PATH_SECTIONS.forEach(([id]) => {
-    FICHAS.filter(f => pathSection(f) === id)
+    FICHAS.filter(f => f.sec === id)
       .sort((a, b) => (val[a.value] ?? 3) - (val[b.value] ?? 3) || COURSE_ORD[a.course] - COURSE_ORD[b.course] || String(a.module).localeCompare(String(b.module)) || String(a.video).localeCompare(String(b.video)))
-      .forEach(f => { f.sec = id; PATH.push(f); });
+      .forEach(f => PATH.push(f));
   });
   return PATH;
-}
-function viewPath(m) {
-  const L = pathList();
-  const nextF = L.find(f => !DONE.has(f.id));
-  m.append(h('<a class="back" href="#/fichas">‹ Lessons</a>'));
-  m.append(h(`<div class="card"><h2>Study path</h2>
-    <p class="muted" style="margin:0 0 10px">All ${L.length} lessons in a sensible order: fundamentals → preflop & short stacks → flop → turn & river → multiway → exploits → ICM & PKO → mental game. Inside each block, core lessons come first. Mark each lesson as studied and the app remembers where you are.</p>
-    <div class="pbar big"><div style="width:${100 * DONE.size / Math.max(1, L.length)}%"></div></div>
-    <p style="margin:8px 0"><b>${[...DONE].filter(id => FBY[id]).length}</b> of ${L.length} studied</p>
-    ${nextF ? `<a class="btn" href="#/ficha/${encodeURIComponent(nextF.id)}" id="cont">▶ ${DONE.size ? 'Continue' : 'Start'}: ${esc(nextF.title)}</a>` : '<p>🎉 You have studied every lesson.</p>'}</div>`));
-  const c = $('#cont'); if (c) c.onclick = () => { lastList = L; store.set('fromPath', true); };
-  PATH_SECTIONS.forEach(([id, name, desc]) => {
-    const fs = L.filter(f => f.sec === id); if (!fs.length) return;
-    const k = fs.filter(f => DONE.has(f.id)).length;
-    const d = h(`<details class="master"${nextF && nextF.sec === id ? ' open' : ''}><summary><span class="code">${PATH_SECTIONS.findIndex(x => x[0] === id) + 1}</span><span>${esc(name)}</span><span class="cnt2">${k}/${fs.length}</span></summary>
-      <p class="muted" style="margin:8px 4px">${esc(desc)}</p></details>`);
-    fs.forEach((f, i) => {
-      const a = h(`<a class="pathrow${DONE.has(f.id) ? ' done' : ''}${f === nextF ? ' next' : ''}" href="#/ficha/${encodeURIComponent(f.id)}">
-        <span class="ck">${DONE.has(f.id) ? '✓' : i + 1}</span><span class="pt">${esc(f.title)}<small>${esc(f.course)} · ${esc(f.spot).slice(0, 90)}</small></span>
-        <span class="bd ${esc(f.value)}">${f.value === 'A' ? 'Core' : f.value === 'B' ? 'Useful' : 'Intro'}</span></a>`);
-      a.onclick = () => { lastList = L; store.set('fromPath', true); };
-      d.append(a);
-    });
-    m.append(d);
-  });
 }
 // ---- Lessons = lessons + rules in 8 topic groups (v1.4: Study merged here) ----
 const LS = Object.assign({ grp: 'all', view: 'lessons', open: null }, store.get('ls', {}));
@@ -698,7 +701,7 @@ function compactLesson(f, list) {
   const P = parseFicha(f); const key = 'L:' + f.id;
   const el = h(`<div class="lrow${DONE.has(f.id) ? ' done' : ''}">
     <div class="lhead"><span class="ck">${DONE.has(f.id) ? '✓' : ''}</span>
-      <div class="lt">${FAV.has(f.id) ? '★ ' : ''}${esc(f.title)}<small>${esc(f.course)} · ${esc(f.spot).slice(0, 110)}</small></div>
+      <div class="lt">${FAV.has(f.id) ? '★ ' : ''}${esc(plShort(f))}<small>${esc(f.course)} · ${esc(f.title)} · ${esc(f.spot).slice(0, 90)}</small></div>
       <span class="bd ${esc(f.value)}">${f.value === 'A' ? 'Core' : f.value === 'B' ? 'Useful' : 'Intro'}</span>
       <div class="lacts"><button class="mini xp">${LEXP.has(key) ? 'Collapse' : 'Expand'}</button><a class="mini on" href="#/ficha/${encodeURIComponent(f.id)}">Study ›</a></div></div>
     <div class="lbody"></div></div>`);
@@ -710,6 +713,7 @@ function compactLesson(f, list) {
     if (P.why) body.append(h(`<p class="lwhy"><b>Why.</b> ${esc(P.why)}</p>`));
     if (P.key.length) body.append(h(`<ul class="lkey">${P.key.slice(0, 4).map(k => `<li>${esc(k)}</li>`).join('')}</ul>`));
     body.append(h(`<div class="row"><a class="btn" href="#/ficha/${encodeURIComponent(f.id)}">Study the full lesson ›</a></div>`));
+    glossify(body);
   };
   $('.xp', el).onclick = () => { LEXP.has(key) ? LEXP.delete(key) : LEXP.add(key); $('.xp', el).textContent = LEXP.has(key) ? 'Collapse' : 'Expand'; paint(); };
   el.querySelectorAll('a[href^="#/ficha/"]').forEach(a => a.addEventListener('click', () => { lastList = list; store.set('fromPath', false); }));
@@ -725,7 +729,7 @@ function compactMaster(M) {
       <div class="lacts"><button class="mini xp">${LEXP.has(key) ? 'Collapse' : 'Expand / Study'}</button></div></div>
     <div class="lbody"></div></div>`);
   const body = $('.lbody', el);
-  const paint = () => { body.innerHTML = ''; if (LEXP.has(key)) { const box = h('<div class="master" style="margin-top:8px"></div>'); M.rules.forEach(r => box.append(ruleEl(r, false))); body.append(box); } };
+  const paint = () => { body.innerHTML = ''; if (LEXP.has(key)) { const box = h('<div class="master" style="margin-top:8px"></div>'); M.rules.forEach(r => box.append(ruleEl(r, false))); body.append(box); glossify(box); } };
   $('.xp', el).onclick = () => { LEXP.has(key) ? LEXP.delete(key) : LEXP.add(key); $('.xp', el).textContent = LEXP.has(key) ? 'Collapse' : 'Expand / Study'; paint(); };
   paint();
   return el;
@@ -733,11 +737,11 @@ function compactMaster(M) {
 function viewFichas(m) {
   const L0 = pathList();
   if (LS.open) { const M = MASTER[LS.open]; if (M) { LS.view = 'rules'; LS.grp = masterGroup(M); LEXP.add('M:' + M.code); } }
-  m.append(h('<h2>Lessons</h2>'));
+  m.append(h('<h2>Lessons</h2><p class="muted" style="margin:-6px 2px 8px">Library: the same lessons by topic, with filters. To study in order, open the course.</p>'));
   const nf = L0.find(f => !DONE.has(f.id));
-  const pc = h(`<div class="card pathcard"><div><b>📖 Study path</b> — every lesson in order, with your progress saved.<div class="pbar" style="margin-top:6px"><div style="width:${100 * DONE.size / Math.max(1, L0.length)}%"></div></div>
-    <small class="muted">${DONE.size} of ${L0.length} studied${nf ? ' · next: ' + esc(nf.title) : ''}</small></div>
-    <div class="row"><a class="btn ghost" href="#/path">Open path</a>${nf ? `<a class="btn" id="pcont" href="#/ficha/${encodeURIComponent(nf.id)}">▶ Continue</a>` : ''}</div></div>`);
+  const pc = h(`<div class="card pathcard"><div><b>📖 Your course</b> — every lesson in one path, level by level, with your progress saved.<div class="pbar" style="margin-top:6px"><div style="width:${100 * DONE.size / Math.max(1, L0.length)}%"></div></div>
+    <small class="muted">${DONE.size} of ${L0.length} studied${nf ? ' · next: ' + esc(plShort(nf)) : ''}</small></div>
+    <div class="row"><a class="btn ghost" href="#/path">Open course</a><a class="btn ghost" href="#/search">🔍 Search</a><a class="btn ghost" href="#/glossary">📖 Glossary</a>${nf ? `<a class="btn" id="pcont" href="#/ficha/${encodeURIComponent(nf.id)}">▶ Continue</a>` : ''}</div></div>`);
   m.append(pc); const pco = $('#pcont', pc); if (pco) pco.onclick = () => { lastList = L0; store.set('fromPath', true); };
   // tags (8 groups)
   const masters = PR.masters || [];
@@ -807,32 +811,39 @@ function viewFichas(m) {
 }
 function viewFicha(m, [id]) {
   const f = FBY[id]; if (!f) return go('#/fichas');
+  pathList();
   const P = parseFicha(f);
   if (!lastList.length) lastList = store.get('fromPath', false) ? pathList() : FICHAS.filter(fichaMatches);
   const fromPath = lastList === PATH;
   const MD = MEDIA[f.id] || { images: [], tables: [] };
+  const KX = KEYX[f.id];
   const el = h(`<div class="ficha">
-    <a class="back" href="${fromPath ? '#/path' : '#/fichas'}">‹ ${fromPath ? 'Study path' : 'Lessons'}</a>
-    ${fromPath ? `<div class="muted" style="font-size:13px;margin:4px 0">Study path · ${PATH_SECTIONS.find(x => x[0] === f.sec)[1]} · lesson ${PATH.indexOf(f) + 1} of ${PATH.length}</div>` : ''}
+    <a class="back" href="${fromPath ? '#/path' : '#/fichas'}">‹ ${fromPath ? (PJ ? 'Course' : 'Study path') : 'Lessons'}</a>
+    ${f.pl && f.pl.mod ? '' : fromPath ? `<div class="muted" style="font-size:13px;margin:4px 0">Study path · ${esc(groupName(f.sec))} · lesson ${PATH.indexOf(f) + 1} of ${PATH.length}</div>` : ''}
     <div class="row" style="justify-content:space-between;align-items:flex-start;flex-wrap:nowrap">
-      <h1>${esc(f.title)}</h1><button class="icon-btn" id="fv">${FAV.has(f.id) ? '★' : '☆'}</button></div>
+      <h1>${esc(plShort(f))}</h1><button class="icon-btn" id="fv">${FAV.has(f.id) ? '★' : '☆'}</button></div>
+    ${f.pl && f.pl.short_title ? `<div class="plvid" title="${esc(f.title)}">Video: ${esc(f.title.length > 110 ? f.title.slice(0, 107).replace(/\s+\S*$/, '') + '…' : f.title)} · ${esc(f.course)}</div>` : ''}
+    ${plHead(f, fromPath)}
     <div class="fspot">${esc(f.spot)}</div>
     <div class="badges"><span class="bd ${esc(f.value)}">${f.value === 'A' ? 'Core' : f.value === 'B' ? 'Useful' : 'Intro'}</span>
       ${f.types.map(t => `<span class="bd">${esc(t)}</span>`).join('')}${f.street.map(t => `<span class="bd">${esc(t)}</span>`).join('')}
       ${f.category.map(t => `<span class="bd">${esc(t)}</span>`).join('')}</div>
     ${f.explain ? `<div class="sec"><h3>The lesson, explained</h3>${explainHTML({ explain: f.explain, text: (P.rule ? 'Rule: ' + P.rule : '') + (P.why ? '  Why: ' + P.why : '') })}</div>` : `${P.rule ? `<div class="sec"><h3>Rule</h3><div class="rulebox">${esc(P.rule)}</div></div>` : ''}
     ${P.why ? `<div class="sec"><h3>Why</h3><p style="line-height:1.55;margin:0">${esc(P.why)}</p></div>` : ''}`}
-    ${P.key.length ? `<div class="sec card"><h3>Key points</h3><ul>${P.key.map(k => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
-    ${P.numbers ? `<div class="sec card"><h3>Numbers</h3><p style="line-height:1.55;margin:0">${esc(P.numbers)}</p></div>` : ''}
+    ${KX && KX.key && KX.key.length ? `<div class="sec card"><h3>Key points</h3><ul class="kx">${KX.key.map(k => `<li>${mdLite(k)}</li>`).join('')}</ul></div>` : P.key.length ? `<div class="sec card"><h3>Key points</h3><ul>${P.key.map(k => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
+    ${KX && KX.numbers && KX.numbers.length ? `<div class="sec card"><h3>Numbers</h3><ul class="kx">${KX.numbers.map(k => `<li>${mdLite(k)}</li>`).join('')}</ul></div>` : P.numbers ? `<div class="sec card"><h3>Numbers</h3><p style="line-height:1.55;margin:0">${esc(P.numbers)}</p></div>` : ''}
     ${MD.tables.length ? `<div class="sec" id="tbls"><h3>Tables from the video (${MD.tables.length})</h3></div>` : ''}
     ${MD.images.length ? `<div class="sec" id="gal"><h3>Key visuals from the video (${MD.images.length}) — tap to enlarge</h3><div class="gal"></div></div>` : ''}
     ${(MD.all || []).length ? `<div class="sec"><details class="tblw" id="galall"><summary><b>All screenshots from this video (${MD.all.length})</b><small>Every frame captured from the video, in order. Tap to open.</small></summary><div class="gal" style="margin-top:10px"></div></details></div>` : ''}
     ${P.extra.length ? `<div class="sec"><ul>${P.extra.map(k => `<li>${esc(k)}</li>`).join('')}</ul></div>` : ''}
     ${P.hooks.length ? `<div class="sec"><h3>S.T.A.C.K. hooks</h3><div class="chips">${P.hooks.map(x => `<span class="chip small">${esc(x)}</span>`).join('')}</div></div>` : ''}
+    <div class="sec card" id="lhands" hidden></div>
     <div class="sec" id="exs"></div>
     <div class="sec" id="rules"></div>
+    <div class="sec card" id="lpract" hidden></div>
     <div class="studied"><button class="btn${DONE.has(f.id) ? ' ghost' : ''}" id="sd">${DONE.has(f.id) ? '✓ Studied (tap to undo)' : '✓ Mark as studied & next'}</button></div>
     <div class="pager"><button class="btn ghost" id="pv">‹ Previous</button><button class="btn ghost" id="nx">Next ›</button></div>
+    ${plFoot(f)}
   </div>`);
   m.append(el);
   $('#fv').onclick = () => { FAV.has(f.id) ? FAV.delete(f.id) : FAV.add(f.id); saveFav(); $('#fv').textContent = FAV.has(f.id) ? '★' : '☆'; };
@@ -852,7 +863,7 @@ function viewFicha(m, [id]) {
   // tablas
   const tb = $('#tbls');
   if (tb) MD.tables.forEach(t => {
-    const d = h(`<details class="tblw"><summary><b>${esc(t.title)}</b>${t.spot ? `<small>${esc(t.spot)}</small>` : ''}</summary><div class="tscroll"><table class="tbl"><thead><tr>${t.header.map(x => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${t.rows.map(r => `<tr>${r.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${t.more ? `<p class="muted">+${t.more} more rows</p>` : ''}</details>`);
+    const d = h(`<details class="tblw"><summary><b>${esc(t.title)}</b>${t.spot ? `<small>${esc(t.spot)}</small>` : ''}</summary>${CAPS['table:' + f.id + ':' + t.name] ? `<p class="tcx">${esc(CAPS['table:' + f.id + ':' + t.name])}</p>` : ''}<div class="tscroll"><table class="tbl"><thead><tr>${t.header.map(x => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${t.rows.map(r => `<tr>${r.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${t.more ? `<p class="muted">+${t.more} more rows</p>` : ''}</details>`);
     tb.append(d);
   });
   if (MD.tables.length === 1) { const d1 = $('#tbls details'); if (d1) d1.open = true; }
@@ -866,7 +877,9 @@ function viewFicha(m, [id]) {
   const ga = $('#galall');
   if (ga) ga.addEventListener('toggle', () => { const g = $('.gal', ga); if (ga.open && !g.children.length) MD.all.forEach(im => gtile(g, im, `<b>${esc(im.ts)}</b> ${esc(im.kind)}`)); });
   const gal = $('#gal .gal');
-  if (gal) MD.images.forEach(im => gtile(gal, im, `<b>${esc(im.ts)}</b> ${esc(im.label)}`));
+  if (gal) MD.images.forEach(im => gtile(gal, im, `<b>${esc(im.ts)}</b> ${esc(im.label)}${CAPS[im.file] ? `<span class="gcx">${esc(CAPS[im.file])}</span>` : ''}`));
+  lessonHands(f, P, MD, KX); lessonPractice(f);
+  glossify(el);
   $('#sd').onclick = () => {
     if (DONE.has(f.id)) { DONE.delete(f.id); saveDone(); rerender(); return; }
     DONE.add(f.id); saveDone();
@@ -877,6 +890,102 @@ function viewFicha(m, [id]) {
   const i = lastList.indexOf(f);
   const nav = (d) => { const L = i >= 0 ? lastList : FICHAS; const j = (L.indexOf(f) + d + L.length) % L.length; go('#/ficha/' + encodeURIComponent(L[j].id)); };
   $('#pv').onclick = () => nav(-1); $('#nx').onclick = () => nav(1);
+}
+
+// ---- v1.14.0 (COLA punto 8): hands of each lesson lit up on a 13x13 grid + 2-3 S.T.A.C.K. spots per lesson (by codes)
+const HR13 = 'AKQJT98765432';
+const HANDS169 = (() => { const a = []; for (let i = 0; i < 13; i++) for (let j = 0; j < 13; j++) a.push(i === j ? HR13[i] + HR13[j] : i < j ? HR13[i] + HR13[j] + 's' : HR13[j] + HR13[i] + 'o'); return a; })();
+const HAND_RE = /(?<![\w.,$\/:])([AKQJT2-9])([AKQJT2-9])([so])?(\+)?(?![\w%]|[.,:\/-]\d)/g;
+const NUM_AFTER = /^\s*(left|players?|paid|places|big|bb|combos|hands|percent|minutes|seconds|k\b|%|x\b|times|starting|entries|bounties)/i;
+// v1.15.0: ranges '22-55', 'A2s-A5s', 'K7o-KTo' and '+' ('JJ+', 'A9s+', 'KTo+') are expanded
+const RANGE_RE = /(?<![\w.,$\/:])([AKQJT2-9])([AKQJT2-9])([so])?-([AKQJT2-9])([AKQJT2-9])([so])?(?![\w%]|[.,:\/-]\d)/g;
+function handsIn(txt) {
+  const out = []; let m;
+  const ix = (c) => HR13.indexOf(c);
+  RANGE_RE.lastIndex = 0;
+  txt = String(txt).replace(RANGE_RE, (all, a, b, s1, c, d, s2) => {
+    if (a === b && c === d) {   // 22-55
+      const lo = Math.max(ix(a), ix(c)), hi = Math.min(ix(a), ix(c));
+      for (let i = hi; i <= lo; i++) out.push(HR13[i] + HR13[i]);
+      return ' ';
+    }
+    if (a === c && a !== b && a !== d && (s1 || '') === (s2 || '') && (s1 || !/\d/.test(a + b + d))) {   // A2s-A5s, K7o-KTo
+      const lo = Math.max(ix(b), ix(d)), hi = Math.min(ix(b), ix(d));
+      for (let i = hi; i <= lo; i++) { if (i <= ix(a)) continue; const k = a + HR13[i]; if (s1) out.push(k + s1); else out.push(k + 's', k + 'o'); }
+      return ' ';
+    }
+    return all;
+  });
+  HAND_RE.lastIndex = 0;
+  while ((m = HAND_RE.exec(txt))) {
+    let [, a, b, sfx, plus] = m;
+    if (/\d/.test(a) && /\d/.test(b) && a !== b && !sfx) continue;   // '52', '75' = numbers, not hands
+    if (/\d/.test(a) && /\d/.test(b) && NUM_AFTER.test(txt.slice(m.index + m[0].length, m.index + m[0].length + 12))) continue;
+    if (a === b) {
+      if (plus) { for (let i = ix(a); i >= 0; i--) out.push(HR13[i] + HR13[i]); } else out.push(a + b);
+      continue;
+    }
+    if (ix(a) > ix(b)) [a, b] = [b, a];
+    const kick = plus ? Array.from({ length: ix(b) - ix(a) }, (_, j) => HR13[ix(a) + 1 + j]) : [b];
+    kick.forEach(k => { if (sfx) out.push(a + k + sfx); else out.push(a + k + 's', a + k + 'o'); });
+  }
+  return out;
+}
+function lessonHands(f, P, MD, KX) {
+  const box = $('#lhands'); if (!box) return;
+  const texts = [];
+  if (KX) (KX.key || []).concat(KX.numbers || []).forEach(t => texts.push(t));
+  if (f.explain) Object.values(f.explain).forEach(t => typeof t === 'string' && texts.push(t));
+  [P.rule, P.why].concat(P.key || [], P.extra || []).forEach(t => t && texts.push(t));
+  (P.ex || []).forEach(e => texts.push(e.q + (e.a ? ' → ' + e.a : '')));
+  (MD.images || []).forEach(im => CAPS[im.file] && texts.push(CAPS[im.file]));
+  (MD.tables || []).forEach(t => { const c = CAPS['table:' + f.id + ':' + t.name]; if (c) texts.push(c); });
+  const where = {};
+  texts.forEach(t => String(t).replace(/\*\*/g, '').split(/(?<=[.!?])\s+/).forEach(sn => {
+    const hs = [...new Set(handsIn(sn))]; hs.forEach(x => { (where[x] = where[x] || []); if (where[x].length < 4 && !where[x].includes(sn)) where[x].push(sn); });
+  }));
+  const on = Object.keys(where).filter(x => HANDS169.includes(x));
+  if (on.length < 2) return;
+  box.hidden = false;
+  const rl = rangeLink(f.spot || '');
+  box.append(h(`<h3>Hands in this lesson (${on.length})</h3><p class="muted" style="font-size:13px;margin:0 0 8px">Lit-up squares = hands this lesson talks about. Tap one to read what the lesson says about it.</p>`));
+  const g = h('<div class="mgrid lh"></div>'), x = h('<div class="lhx muted" style="font-size:13px;margin-top:8px">Tap a lit-up hand.</div>');
+  HANDS169.forEach(hd => {
+    const c = h(`<div class="mc${where[hd] ? ' on' : ''}"><span>${hd}</span></div>`);
+    if (where[hd]) c.onclick = () => {
+      g.querySelectorAll('.mc.sel').forEach(z => z.classList.remove('sel')); c.classList.add('sel');
+      x.className = 'lhx'; x.innerHTML = `<b>${hd}</b><ul class="kx">${where[hd].map(sn => `<li>${mdLite(sn.length > 260 ? sn.slice(0, 257) + '…' : sn)}</li>`).join('')}</ul>`;
+    };
+    g.append(c);
+  });
+  box.append(g, x);
+  if (rl) { const b = h(`<button class="mini rl" style="margin-top:8px">See the ${esc(POS_LABEL[rl.pos])} ${rl.stack}bb chart</button>`); b.onclick = () => openRangeModal(rl.pos, rl.stack); box.append(b); }
+}
+function lessonSpots(f, n = 3) {
+  const codes = f.codes || []; if (!codes.length || !SPOTS.length) return [];
+  const sub = c => c.split('.').slice(0, 2).join('.'), fam = c => c.split('.')[0];
+  const sc = SPOTS.map(sp => {
+    let s = sp.lesson === f.id ? 10 : 0; const sc2 = sp.codes || [];
+    codes.forEach(c => { if (sc2.includes(c)) s += 3; else if (sc2.some(d => sub(d) === sub(c))) s += 1.5; else if (sc2.some(d => fam(d) === fam(c))) s += 0.3; });
+    const r = SXR[sp.id]; if (r && sxBox(r) >= SX_MASTER) s -= 0.5;
+    return [sp, s];
+  }).filter(x => x[1] >= 1.5).sort((a, b) => b[1] - a[1] || (a[0].id < b[0].id ? -1 : 1));
+  return sc.slice(0, n).map(x => x[0]);
+}
+function lessonPractice(f) {
+  const box = $('#lpract'); if (!box) return;
+  const L = lessonSpots(f); if (!L.length) return;
+  box.hidden = false;
+  box.append(h(`<h3>Practice this lesson (${L.length} S.T.A.C.K. spot${L.length > 1 ? 's' : ''})</h3><p class="muted" style="font-size:13px;margin:0 0 8px">Real spots that use the same principles as this lesson. Solve them step by step.</p>`));
+  L.forEach(sp => {
+    const r = SXR[sp.id], bx = sxBox(r);
+    const a = h(`<a class="pathrow${r ? (r.ok ? ' done' : ' bad') : ''}"><span class="ck">${r ? (bx >= SX_MASTER ? '★' : r.ok ? '✓' : '✗') : '·'}</span><span class="pt">${esc(sp.title)}<small>${esc(sp.street)} · ${esc(sp.type)}</small></span></a>`);
+    a.onclick = () => { drill = { list: [sp], i: 0, ok: 0, letters: 0, first: 0, again: {} }; go('#/stack/drill'); };
+    box.append(a);
+  });
+  const b = h(`<button class="btn" style="margin-top:10px">Practice ${L.length > 1 ? 'all ' + L.length : 'it'} now</button>`);
+  b.onclick = () => { drill = { list: L.slice(), i: 0, ok: 0, letters: 0, first: 0, again: {} }; go('#/stack/drill'); };
+  box.append(b);
 }
 
 function rangeLink(q) {
@@ -897,14 +1006,63 @@ const LETTERS = [
   { L: 'C', w: 'Core play', es: 'Jugada base', q: ['Solver default: frequency and size for this spot?', 'Where does my hand sit: value, bluff, or middle (check)?', 'Which size makes his continuing range do what I want?'], fam: ['BET', 'CB', 'BARREL', 'SIZE', 'XR', 'DONK', '3BP', 'RBLUFF', 'RVALUE', 'BCATCH', 'BLOCK'] },
   { L: 'K', w: 'Know the player + Plan', es: 'Conoce al jugador + Plan', q: ['Population or player tendency here? Over-folds, over-calls, under-bluffs?', 'Minimal exploit: what changes vs the core play?', 'Plan the next streets: good and bad cards, how many streets of value?'], fam: ['EXPLOIT', 'BARREL', 'MENTAL'] },
 ];
-const SX = Object.assign({ street: [], type: [], n: 10, wrong: false }, store.get('sx2', {}));
-const SXR = store.get('sxr', {});   // id -> {ok, letters, d}
+const SX = Object.assign({ street: [], type: [], src: [], n: 10, wrong: false, vary: true }, store.get('sx2', {}));
+if (!Array.isArray(SX.src)) SX.src = [];
+const sxSrc = (x) => x.src || 'course';
+const SX_SRC = { course: 'Course spots', exercise: 'Lesson exercises', chart: 'Range charts' };
+const SXR = store.get('sxr', {});   // id -> {ok, letters, d, box, due, n, miss}   (v1.10: smart review boxes)
+// ---- smart review (Leitner boxes): wrong -> box 0 (back next session + once more in this one); right -> next box, longer gap ----
+const SX_DAYS = [0, 1, 3, 7, 16, 35];          // days until the spot is due again, by box
+const SX_MASTER = 4;                            // box 4+ = mastered (rarely shown)
+const DAY = 864e5;
+function sxBox(r) { return !r ? -1 : r.box != null ? r.box : (r.ok ? 1 : 0); }
+function sxDue(r) { return !r ? 0 : r.due != null ? r.due : (r.d || 0) + SX_DAYS[sxBox(r)] * DAY; }
+function sxRecord(id, ok, letters) {
+  const r = SXR[id] || {}; const box = ok ? Math.min(SX_DAYS.length - 1, sxBox(r) + 1) : 0, now = Date.now();
+  SXR[id] = { ok, letters, d: now, box, due: now + SX_DAYS[box] * DAY - (box ? 2 * 3600e3 : 0), n: (r.n || 0) + 1, miss: (r.miss || 0) + (ok ? 0 : 1) };
+  store.set('sxr', SXR);
+}
+function sxCounts(pool) {
+  const now = Date.now(); let due = 0, fresh = 0, mast = 0;
+  pool.forEach(x => { const r = SXR[x.id]; if (!r) fresh++; else { if (sxBox(r) >= SX_MASTER) mast++; if (sxDue(r) <= now) due++; } });
+  return { due, fresh, mast };
+}
+// session: due spots first (lowest box = most recent misses first), then new ones, then the rest by due date; mastered spots only when nothing else is left
+function sxSession(pool, n) {
+  const now = Date.now(), due = [], fresh = [], later = [];
+  shuffle(pool.slice()).forEach(x => { const r = SXR[x.id]; if (!r) fresh.push(x); else if (sxDue(r) <= now) due.push(x); else later.push(x); });
+  due.sort((a, b) => sxBox(SXR[a.id]) - sxBox(SXR[b.id]) || sxDue(SXR[a.id]) - sxDue(SXR[b.id]));
+  later.sort((a, b) => sxDue(SXR[a.id]) - sxDue(SXR[b.id]));
+  const nd = fresh.length ? Math.min(due.length, Math.ceil(n * 0.6)) : due.length;
+  const list = [...due.slice(0, nd), ...fresh, ...due.slice(nd), ...later];
+  return list.slice(0, n);
+}
+// ---- variants: relabel the suits (same permutation in hand, board and every text). Flushes, draws and blockers stay identical, so the answer cannot change ----
+const SX_SU = ['♠', '♥', '♦', '♣'], SX_SW = ['spade', 'heart', 'diamond', 'club'];
+function spotVariant(sp, perm) {
+  if (!perm) { do { perm = shuffle([0, 1, 2, 3]); } while (perm.every((v, i) => v === i)); }
+  const tx = (s) => s.replace(/[♠♥♦♣]/g, c => SX_SU[perm[SX_SU.indexOf(c)]])
+    .replace(/\b(spade|heart|diamond|club)(s?)\b/gi, (m, w, pl) => { const r = SX_SW[perm[SX_SW.indexOf(w.toLowerCase())]]; return (w[0] === w[0].toUpperCase() ? r[0].toUpperCase() + r.slice(1) : r) + pl; });
+  const walk = (v, k) => k === 'id' || k === 'codes' || k === 'lesson' ? v : typeof v === 'string' ? tx(v) : Array.isArray(v) ? v.map(x => walk(x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([a, b]) => [a, walk(b, a)])) : v;
+  const out = walk(sp); out._var = perm.join(''); return out;
+}
 let drill = null;
 const SUITC = { '♠': 's', '♥': 'h', '♦': 'd', '♣': 'c' };
 // baraja de 4 colores: ♠ negro · ♥ rojo · ♦ azul · ♣ verde. tiles=true -> cartas como fichas grandes
 const cardsHTML = (t, tiles) => esc(t).replace(/(10|[2-9TJQKA])?([♠♥♦♣])/g, (m, r, su) => `<span class="${tiles ? 'pcard' : 'pc'} ${SUITC[su]}">${r || ''}${su}\uFE0E</span>`);
+// v1.15.0: chart spots (src 'chart') show the chart's frequencies for the hand + the 13x13 grid + 'See the chart'
+function spotChartBox(sp) {
+  const r = RDF[sp.chart];
+  if (!r) return h('<p class="muted" style="font-size:12px">The chart for this spot comes with the data zip (rangedata).</p>');
+  const x = r.h[sp.hk] || [0];
+  const box = h(`<div class="sxchart"><div class="muted" style="font-size:12px;margin:8px 0 4px">GTO Wizard chart · ${esc(POS_LABEL[r.pos] || r.pos)} ${r.stack}bb · ${esc(spotLabel(r))} · <b>${esc(RD.hands[sp.hk])}</b></div>${x.length > 1 ? freqBar(r, x, r) : ''}</div>`);
+  const g = miniGrid(r, sp.hk); g.classList.add('sxg'); box.append(g);
+  const b = h(`<button class="mini" style="margin-top:6px">See the full ${esc(POS_LABEL[r.pos] || r.pos)} ${r.stack}bb charts</button>`);
+  b.onclick = () => openRangeModal(r.pos, r.stack); if (BY[r.pos] && BY[r.pos][r.stack]) box.append(b);
+  return box;
+}
 function spotPool() {
-  return SPOTS.filter(x => (!SX.street.length || SX.street.includes(x.street)) && (!SX.type.length || SX.type.includes(x.type)) && (!SX.wrong || (SXR[x.id] && !SXR[x.id].ok)));
+  return SPOTS.filter(x => (!SX.street.length || SX.street.includes(x.street)) && (!SX.type.length || SX.type.includes(x.type)) && (!SX.src.length || SX.src.includes(sxSrc(x))) && (!SX.wrong || (SXR[x.id] && !SXR[x.id].ok)));
 }
 function viewStack(m, args) {
   if (args[0] === 'drill') return stackDrill(m);
@@ -919,13 +1077,15 @@ function viewStack(m, args) {
   });
   m.append(L);
   if (!SPOTS.length) { m.append(h('<div class="empty card" style="margin-top:14px">The S.T.A.C.K. spots come with the new data zip. Re-import PokerMasterclassCoach_DATA.zip in Settings.</div>')); return; }
-  const done = SPOTS.filter(x => SXR[x.id]).length, good = SPOTS.filter(x => SXR[x.id] && SXR[x.id].ok).length;
+  const done = SPOTS.filter(x => SXR[x.id]).length, good = SPOTS.filter(x => SXR[x.id] && SXR[x.id].ok).length, cnt = sxCounts(SPOTS);
   const card = h(`<div class="card" style="margin-top:14px"><h2>Solve spots with S.T.A.C.K.</h2>
     <ol class="howto"><li><b>Read the spot</b>: format, stacks, positions, the action so far, board and your hand.</li>
     <li><b>Answer each letter</b> (S → T → A → C → K). Pick an option; you see right away whether it was right and why. The next letter opens after.</li>
     <li><b>Decide</b>: with the five answers in hand, choose your play.</li>
     <li><b>Compare</b> with the coach's answer and open the rules that back it.</li></ol>
-    <p class="muted"><b>${SPOTS.length}</b> spots written for this method · done <b>${done}</b> · right <b>${good}</b></p>
+    <p class="muted"><b>${SPOTS.length}</b> spots (${['course', 'exercise', 'chart'].map(s => SPOTS.filter(y => sxSrc(y) === s).length + ' ' + SX_SRC[s].toLowerCase()).join(' · ')}) · done <b>${done}</b> · right <b>${good}</b></p>
+    <div class="sxsrs"><span><b>${cnt.due}</b> due for review</span><span><b>${cnt.fresh}</b> new</span><span><b>${cnt.mast}</b> mastered ★</span></div>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">Smart review: a spot you miss comes back later in the same session and again tomorrow; each time you get it right it waits longer (1 → 3 → 7 → 16 → 35 days). Mastered spots rarely come back. Titles only describe the situation — the idea behind the spot is revealed after your decision.</p>
     <div class="filters" id="sxf"></div>
     <div class="row" style="margin-top:12px"><button class="btn" id="start">Start</button><button class="btn ghost" id="demo">See a worked example</button></div>
     <p class="muted" id="sxc" style="font-size:13px"></p></div>`);
@@ -940,21 +1100,23 @@ function viewStack(m, args) {
     const r2 = chipRow(types, SX.type, x => x, v => tg(SX.type, v)); r2.prepend(h('<span class="lab">Format</span>'));
     const r3 = chipRow([5, 10, 20, 999], SX.n, x => x === 999 ? 'All' : x + ' spots', v => { SX.n = v; paint(); }); r3.prepend(h('<span class="lab">Session</span>'));
     const r4 = h('<div class="chips"></div>'); const wb = h(`<button class="chip${SX.wrong ? ' on' : ''}">Only spots I got wrong</button>`); wb.onclick = () => { SX.wrong = !SX.wrong; paint(); }; r4.append(wb);
-    [r1, r2, r3, r4].forEach(r => { r.querySelectorAll('.chip').forEach(c => c.classList.add('small')); sxf.append(r); });
-    $('#sxc', card).textContent = spotPool().length + ' spots match this filter.';
+    const vb = h(`<button class="chip${SX.vary !== false ? ' on' : ''}" title="Each time a spot comes back, its suits are relabelled (same hand, same answer) so you learn the idea, not the picture">Vary the suits</button>`); vb.onclick = () => { SX.vary = SX.vary === false; paint(); }; r4.append(vb);
+    const srcs = ['course', 'exercise', 'chart'].filter(s => SPOTS.some(y => sxSrc(y) === s));
+    const r5 = chipRow(srcs, SX.src, x => SX_SRC[x] + ' (' + SPOTS.filter(y => sxSrc(y) === x).length + ')', v => tg(SX.src, v)); r5.prepend(h('<span class="lab">Source</span>'));
+    [r5, r1, r2, r3, r4].forEach(r => { r.querySelectorAll('.chip').forEach(c => c.classList.add('small')); sxf.append(r); });
+    const pc = sxCounts(spotPool()); $('#sxc', card).textContent = `${spotPool().length} spots match this filter · ${pc.due} due · ${pc.fresh} new · ${pc.mast} mastered.`;
   };
   paint();
   $('#start', card).onclick = () => {
     const pool = spotPool(); if (!pool.length) return alert('No spots match this filter.');
-    const fresh = shuffle(pool.filter(x => !SXR[x.id])), seen = shuffle(pool.filter(x => SXR[x.id]));
-    drill = { list: [...fresh, ...seen].slice(0, SX.n), i: 0, ok: 0, letters: 0 };
+    drill = { list: sxSession(pool, SX.n), i: 0, ok: 0, letters: 0, first: 0, again: {} };
     go('#/stack/drill');
   };
   $('#demo', card).onclick = () => { drill = { list: [SPOTS.find(x => x.id === 'FL01') || SPOTS[0]], i: 0, ok: 0, letters: 0, demo: true }; go('#/stack/drill'); };
   // list of all spots
   const lst = h(`<details class="master" style="margin-top:14px"><summary><span class="code">${SPOTS.length}</span><span>All spots</span><span class="cnt2">${done}/${SPOTS.length}</span></summary></details>`);
-  SPOTS.forEach(x => { const r = SXR[x.id]; const a = h(`<a class="pathrow${r ? (r.ok ? ' done' : ' bad') : ''}"><span class="ck">${r ? (r.ok ? '✓' : '✗') : '·'}</span><span class="pt">${esc(x.title)}<small>${esc(x.street)} · ${esc(x.type)}</small></span></a>`);
-    a.onclick = () => { drill = { list: [x], i: 0, ok: 0, letters: 0 }; go('#/stack/drill'); }; lst.append(a); });
+  SPOTS.forEach(x => { const r = SXR[x.id], bx = sxBox(r); const a = h(`<a class="pathrow${r ? (r.ok ? ' done' : ' bad') : ''}"><span class="ck">${r ? (bx >= SX_MASTER ? '★' : r.ok ? '✓' : '✗') : '·'}</span><span class="pt">${esc(x.title)}<small>${esc(x.street)} · ${esc(x.type)}${r ? ` · box ${bx}/5 · ${sxDue(r) <= Date.now() ? 'due now' : 'next ' + new Date(sxDue(r)).toISOString().slice(5, 10)}` : ''}</small></span></a>`);
+    a.onclick = () => { drill = { list: [x], i: 0, ok: 0, letters: 0, first: 0, again: {} }; go('#/stack/drill'); }; lst.append(a); });
   m.append(lst);
 }
 function rulesBox(codes) {
@@ -969,21 +1131,25 @@ function rulesBox(codes) {
 function stackDrill(m) {
   if (!drill) return go('#/stack');
   if (drill.i >= drill.list.length) {
-    const n = drill.list.length; const acc = Math.round(100 * drill.ok / Math.max(1, n));
+    const n = drill.list.length - Object.keys(drill.again || {}).length; const acc = Math.round(100 * drill.ok / Math.max(1, n));
     if (!drill.demo) saveHist({ mode: 'S.T.A.C.K. spots', n, ok: drill.ok, filt: [...SX.street, ...SX.type].join(', ') || 'All' });
     m.append(h(`<div class="card welcome"><div class="big-num">${acc}%</div><h2>Session complete</h2>
-      <p class="muted">Decisions right: ${drill.ok}/${n} · letters right: ${drill.letters}/${n * 5}</p>
+      <p class="muted">Decisions right: ${drill.ok}/${n} · letters right: ${drill.letters}/${n * 5}${Object.keys(drill.again || {}).length ? ` · ${Object.keys(drill.again).length} missed spot(s) came back for a second try` : ''}</p>
       <div class="row" style="justify-content:center"><a class="btn" href="#/stack">Back to S.T.A.C.K.</a></div></div>`));
     drill = null; return;
   }
-  const sp = drill.list[drill.i];
+  if (!drill.vars) drill.vars = {};
+  const base = drill.list[drill.i], retry = !!(drill.retry && drill.retry[drill.i]);
+  // variant: fixed per position in the session, so a re-render shows the same cards
+  if (!(drill.i in drill.vars)) drill.vars[drill.i] = (!drill.demo && SX.vary !== false && (SXR[base.id] || retry)) ? spotVariant(base) : base;
+  const sp = drill.vars[drill.i];
   const st = { step: 0, right: 0 };
   m.append(h(`<div class="row" style="justify-content:space-between"><b>${drill.demo ? 'Worked example' : `Spot ${drill.i + 1} / ${drill.list.length}`}</b>
     <span class="score"><span>✅ ${drill.ok}</span></span><a class="mini" href="#/stack">Exit</a></div>`));
   if (!drill.demo) m.append(h(`<div class="qprog"><div style="width:${100 * drill.i / drill.list.length}%"></div></div>`));
   const S = sp.setup || {};
   const rows = Object.entries(S).map(([k, v]) => `<tr><th>${esc(k)}</th><td class="${k === 'Board' || k === 'Hand' ? 'cards' : ''}">${cardsHTML(v, k === 'Board' || k === 'Hand')}</td></tr>`).join('');
-  m.append(h(`<div class="card spotc"><div class="rc">${esc(sp.street)} · ${esc(sp.type)}</div><h2 style="margin:4px 0 10px">${esc(sp.title)}</h2>
+  m.append(h(`<div class="card spotc"><div class="rc">${esc(sp.street)} · ${esc(sp.type)}${retry ? ' · <b>second try</b>' : ''}${sp._var ? ' · <span title="Same spot with the suits relabelled: same answer">variant</span>' : ''}</div><h2 style="margin:4px 0 10px">${esc(sp.title)}</h2>
     <table class="spottbl">${rows}</table><div class="spotq">❓ ${esc(sp.q)}</div></div>`));
   const area = h('<div id="steps"></div>'); m.append(area);
   const showStep = (k) => {
@@ -1008,11 +1174,24 @@ function stackDrill(m) {
     order.forEach(i => { const b = h(`<button class="opt big">${cardsHTML(sp.opts[i])}</button>`); b.onclick = () => {
       if (c.dataset.done) return; c.dataset.done = 1; const ok = i === 0;
       c.querySelectorAll('.opt').forEach((x, j) => { if (order[j] === 0) x.classList.add('right'); else if (x === b) x.classList.add('wrong'); });
-      if (!drill.demo) { SXR[sp.id] = { ok, letters: st.right, d: Date.now() }; store.set('sxr', SXR); if (ok) drill.ok++; drill.letters += st.right; }
+      if (!drill.demo) {
+        sxRecord(sp.id, ok, st.right);
+        if (!retry) { if (ok) drill.ok++; drill.letters += st.right; }
+        // missed: the same spot (new suits) comes back 3 spots later, once
+        if (!ok && !retry && !drill.again[sp.id] && drill.list.length > 1) {
+          drill.again[sp.id] = 1; const at = Math.min(drill.list.length, drill.i + 4);
+          drill.list.splice(at, 0, base); drill.retry = drill.retry || {};
+          const shift = {}; Object.keys(drill.retry).forEach(k => { shift[+k >= at ? +k + 1 : +k] = 1; }); shift[at] = 1; drill.retry = shift;
+          const vs = {}; Object.keys(drill.vars).forEach(k => { vs[+k >= at ? +k + 1 : +k] = drill.vars[k]; }); drill.vars = vs;
+        }
+      }
       const w = $('.dwhy', c); w.style.display = '';
       w.append(h(`<div class="answer">${ok ? '✓ Correct' : '✗ The coach plays'}: ${cardsHTML(sp.opts[0])}</div>`));
+      if (sp.idea) w.append(h(`<div class="sxidea">💡 <b>The idea:</b> ${cardsHTML(sp.idea)}</div>`));
+      if (!drill.demo) { const r = SXR[sp.id], bx = sxBox(r); w.append(h(`<p class="muted" style="font-size:12px;margin:6px 0 0">${!ok ? (retry ? 'Missed again — it comes back tomorrow.' : 'Missed — this spot comes back in a few spots (new suits) and again tomorrow.') : bx >= SX_MASTER ? `Mastered ★ — next review in ${SX_DAYS[bx]} days.` : `Box ${bx}/5 — next review in ${SX_DAYS[bx]} day${SX_DAYS[bx] === 1 ? '' : 's'}.`}</p>`)); }
       w.append(h(`<p style="line-height:1.5">${cardsHTML(sp.why)}</p>`));
       w.append(rulesBox(sp.codes || []));
+      if (sp.chart) w.append(spotChartBox(sp));
       if (sp.lesson && FBY[sp.lesson]) w.append(h(`<div class="row" style="margin-top:8px"><a class="mini" href="#/ficha/${encodeURIComponent(sp.lesson)}">Open the lesson: ${esc(FBY[sp.lesson].title)}</a></div>`));
       const nx = h(`<div class="row" style="margin-top:14px"><button class="btn">${drill.demo ? 'Done' : 'Next spot →'}</button></div>`);
       $('button', nx).onclick = () => { if (drill.demo) { drill = null; go('#/stack'); } else { drill.i++; rerender(); } }; w.append(nx);
@@ -1210,14 +1389,15 @@ function comparePos(m) {
 }
 
 // ================= TRAINER =================
-const TR = store.get('tr', { mode: 'pick', pos: [], stack: [], sit: [], n: 20 });
+const TR = store.get('tr', { mode: 'live', pos: [], stack: [], sit: [], n: 20 });
+if (TR.mode === 'flash') TR.mode = 'live';
 const SRS = store.get('srs', {});
 let ses = null;
 function saveHist(x) { const hst = store.get('hist', []); hst.unshift({ ...x, d: new Date().toISOString() }); store.set('hist', hst.slice(0, 60)); }
 function trPool() {
   return RINDEX.filter(e => (!TR.pos.length || TR.pos.includes(e.pos)) && (!TR.stack.length || TR.stack.includes(e.stack)) && (!TR.sit.length || TR.sit.includes(sitOf(e.type))));
 }
-const MODES = { pick: 'Which range? (3 options)', guess: 'Which spot is it?', flash: 'Flashcards' };
+const MODES = { live: 'Live trainer (play hands)', pick: 'Which range? (3 options)', guess: 'Which spot is it?' };
 function viewTrainer(m, args) {
   if (!RINDEX.length) return noRanges(m);
   if (args[0] === 'run' && ses) return trainerRun(m);
@@ -1229,18 +1409,24 @@ function viewTrainer(m, args) {
   row('Position', chipRow(POS.filter(p => BY[p]), TR.pos, p => POS_LABEL[p], p => tg(TR.pos, p)));
   row('Stack', chipRow(allStacks(), TR.stack, s => s + 'bb', s => tg(TR.stack, s)));
   row('Situation', chipRow(Object.keys(SIT), TR.sit, k => SIT[k], k => tg(TR.sit, k)));
+  if (TR.mode === 'live') {
+    row('Hands', chipRow(['all', 'tricky'], LV.hands, k => k === 'all' ? 'All hands' : 'Tricky only (mixed / border)', k => { LV.hands = k; store.set('lv', LV); rerender(); }));
+    row('After a best play', chipRow(['manual', 'auto'], LV.auto ? 'auto' : 'manual', k => k === 'auto' ? 'Auto next' : 'Wait for Next', k => { LV.auto = k === 'auto'; store.set('lv', LV); rerender(); }));
+  }
   row('Exercises', chipRow([10, 20, 50, 100, 150, 200], TR.n, n => String(n), n => { TR.n = n; store.set('tr', TR); rerender(); }));
-  const p = trPool();
-  c.append(h(`<p class="muted" style="margin-top:12px">${p.length} ranges match this filter (no filter = all).</p>`));
+  if (TR.mode === 'live') c.append(h(`<p class="muted" style="font-size:13px;margin-top:10px">You get a seat, a stack, the action before you and two cards. Pick FOLD / CALL / RAISE / ALL-IN. Grading: the most frequent action = <b>best</b>; another action played at least 15% of the time = <b>correct (mixed)</b>; rarer = <b>error</b>. Source: GTO Wizard MTT chipEV charts (8-max, 1bb ante), measured hand by hand.</p>`));
+  const p = TR.mode === 'live' ? trPool().filter(e => RDF[e.file]) : trPool();
+  c.append(h(`<p class="muted" style="margin-top:12px">${p.length} ranges match this filter (no filter = all).${TR.mode === 'live' && !RD ? ' <b>Re-import the latest DATA zip to enable the live trainer.</b>' : ''}</p>`));
   const b = h('<button class="btn">Start</button>'); c.append(b);
   b.disabled = !p.length;
   b.onclick = () => { ses = { mode: TR.mode, n: TR.n, i: 0, ok: 0, bad: 0, mid: 0, wrong: [] }; go('#/trainer/run'); };
+  if (TR.mode === 'live') liveStatsCard(m);
   const hist = store.get('hist', []);
   const hc = h(`<div class="card" style="margin-top:14px"><h2>Progress</h2></div>`); m.append(hc);
   if (!hist.length) hc.append(h('<p class="muted">No sessions yet.</p>'));
   else {
     const tot = hist.reduce((a, x) => a + x.n, 0), ok = hist.reduce((a, x) => a + x.ok, 0);
-    hc.append(h(`<div class="stats"><span class="stat"><b>${hist.length}</b> sessions</span><span class="stat"><b>${tot}</b> exercises</span><span class="stat">Overall accuracy <b>${Math.round(100 * ok / Math.max(1, tot))}%</b></span><span class="stat">Flashcards mastered <b>${Object.values(SRS).filter(s => s.box >= 3).length}</b></span></div>`));
+    hc.append(h(`<div class="stats"><span class="stat"><b>${hist.length}</b> sessions</span><span class="stat"><b>${tot}</b> exercises</span><span class="stat">Overall accuracy <b>${Math.round(100 * ok / Math.max(1, tot))}%</b></span></div>`));
     const t = h('<table class="hist" style="margin-top:10px"><thead><tr><th>Date</th><th>Mode</th><th>Filter</th><th>Result</th></tr></thead><tbody></tbody></table>');
     hist.slice(0, 20).forEach(x => $('tbody', t).append(h(`<tr><td>${new Date(x.d).toLocaleDateString('en-GB')}</td><td>${esc(x.mode)}</td><td>${esc(x.filt || '')}</td><td><b>${Math.round(100 * x.ok / Math.max(1, x.n))}%</b> (${x.ok}/${x.n})</td></tr>`)));
     hc.append(t);
@@ -1255,38 +1441,59 @@ function weightedPick(list) { const t = list.reduce((a, e) => a + weightOf(e), 0
 function trainerRun(m) {
   const pool = trPool();
   if (ses.i >= ses.n || !pool.length) {
-    const acc = Math.round(100 * ses.ok / Math.max(1, ses.i));
-    saveHist({ mode: MODES[ses.mode], n: ses.i, ok: ses.ok, filt: filtLabel() });
+    LIVEKEY = null;
+    const acc = Math.round(100 * (ses.ok + (ses.mode === 'live' ? ses.mid : 0)) / Math.max(1, ses.i));
+    saveHist({ mode: MODES[ses.mode], n: ses.i, ok: ses.ok + (ses.mode === 'live' ? ses.mid : 0), filt: filtLabel() });
     const c = h(`<div class="card welcome"><div class="big-num">${acc}%</div><h2>Session complete</h2>
-      <p class="muted">${ses.ok} right · ${ses.bad} wrong${ses.mid ? ' · ' + ses.mid + ' so-so' : ''} · of ${ses.i}</p><div id="wr"></div>
+      <p class="muted">${ses.mode === 'live' ? `${ses.ok} best · ${ses.mid} correct (mixed) · ${ses.bad} errors` : `${ses.ok} right · ${ses.bad} wrong${ses.mid ? ' · ' + ses.mid + ' so-so' : ''}`} · of ${ses.i}</p><div id="wr"></div>
       <div class="row" style="justify-content:center;margin-top:12px"><a class="btn" href="#/trainer">Back to trainer</a></div></div>`);
     m.append(c);
     if (ses.wrong.length) { const w = $('#wr', c); w.append(h('<h3>To review</h3>')); [...new Set(ses.wrong)].slice(0, 20).forEach(f => { const e = RINDEX.find(x => x.file === f); if (e) { const b = h(`<button class="chip small" style="margin:3px">${esc(fullLabel(e))}</button>`); b.onclick = () => openLightbox(e); w.append(b); } }); }
     ses = null; return;
   }
   const head = h(`<div><div class="row" style="justify-content:space-between"><b>${MODES[ses.mode]} · ${ses.i + 1} / ${ses.n}</b>
-    <span class="score"><span>✅ ${ses.ok}</span>${ses.mode === 'flash' ? `<span>🟡 ${ses.mid}</span>` : ''}<span>❌ ${ses.bad}</span></span>
+    <span class="score"><span>✅ ${ses.ok}</span>${ses.mode === 'flash' || ses.mode === 'live' ? `<span>🟡 ${ses.mid}</span>` : ''}<span>❌ ${ses.bad}</span></span>
     <a class="mini" href="#/trainer">Exit</a></div><div class="qprog"><div style="width:${100 * ses.i / ses.n}%"></div></div></div>`);
   m.append(head);
   const area = h('<div class="card"></div>'); m.append(area);
-  ({ pick: trPick, guess: trGuess, flash: trFlash })[ses.mode](area, pool);
+  ({ pick: trPick, guess: trGuess, flash: trFlash, live: trLive })[ses.mode](area, pool);
 }
 const nextQ = () => { ses.i++; rerender(); };
 const LEGEND = '<p class="muted" style="font-size:12px;margin:4px 0 0">RFI = first in · ROL = raise over your limp · POL = all-in over your limp · 3bet / all-in = response to your open</p>';
 function distractors(e) {
-  const same = (x) => x.file !== e.file;
-  const stacks = RINDEX.filter(x => same(x) && x.pos === e.pos && spotKey(x) === spotKey(e)).sort((a, b) => Math.abs(a.stack - e.stack) - Math.abs(b.stack - e.stack));
-  const spots = RINDEX.filter(x => same(x) && x.pos === e.pos && x.stack === e.stack && spotKey(x) !== spotKey(e));
-  const poss = RINDEX.filter(x => same(x) && x.stack === e.stack && spotKey(x) === spotKey(e) && x.pos !== e.pos);
-  const cands = shuffle([...stacks.slice(0, 3), ...shuffle(spots).slice(0, 2), ...shuffle(poss).slice(0, 2)]);
-  const out = []; for (const x of cands) { if (!out.some(y => y.file === x.file)) out.push(x); if (out.length === 2) break; }
-  while (out.length < 2) { const x = pick(RINDEX); if (same(x) && !out.includes(x)) out.push(x); }
+  // Wrong options = OTHER positions in the SAME situation (type + villain), stack equal or closest.
+  // Never the same position as the answer, never two options with the same position.
+  const pi = POS.indexOf(e.pos);
+  const near = (list) => { // per position keep only the closest stack
+    const best = {}; list.forEach(x => { const d = Math.abs(x.stack - e.stack); if (!best[x.pos] || d < best[x.pos].d) best[x.pos] = { x, d }; });
+    return Object.values(best).filter(o => o.d <= 15).map(o => o.x);
+  };
+  const score = (x) => { const dist = Math.abs(POS.indexOf(x.pos) - pi); return (dist >= 2 ? 0 : 10) + Math.abs(x.stack - e.stack) / 5 + Math.random() * 3; };
+  const tiers = [
+    near(RINDEX.filter(x => x.pos !== e.pos && spotKey(x) === spotKey(e))),               // same type + same villain
+    near(RINDEX.filter(x => x.pos !== e.pos && x.type === e.type && spotKey(x) !== spotKey(e))), // same type, other villain
+    near(RINDEX.filter(x => x.pos !== e.pos)),                                              // last resort
+  ];
+  const out = [];
+  let adjacent = 0;
+  for (const t of tiers) {
+    for (const x of t.sort((a, b) => score(a) - score(b))) {
+      if (out.length === 2) break;
+      if (x.pos === e.pos || out.some(y => y.pos === x.pos)) continue;
+      const adj = Math.abs(POS.indexOf(x.pos) - pi) < 2;
+      if (adj && adjacent >= 1 && t.length > 2) continue; // at most one neighbouring seat
+      if (adj) adjacent++;
+      out.push(x);
+    }
+    if (out.length === 2) break;
+  }
+  while (out.length < 2) { const x = pick(RINDEX); if (x.pos !== e.pos && !out.some(y => y.pos === x.pos)) out.push(x); }
   return out;
 }
 function trPick(area, pool) {
   const e = weightedPick(pool);
   const opts = shuffle([e, ...distractors(e)]);
-  area.append(h(`<p class="muted" style="margin:0">Which of the three images is the range for this spot?</p><div class="prompt">You are ${esc(POS_LABEL[e.pos])} with ${e.stack}bb<br>${esc(spotLabel(e))}</div>${LEGEND}`));
+  area.append(h(`<p class="muted" style="margin:0">Which of the three images is the range for this spot? (The other two are other seats in the same situation.)</p><div class="prompt">You are ${esc(POS_LABEL[e.pos])} with ${e.stack}bb<br>${esc(spotLabel(e))}</div>${LEGEND}`));
   const g = h('<div class="choices"></div>'); area.append(g);
   const fb = h('<div></div>'); area.append(fb);
   let done = false;
@@ -1357,6 +1564,180 @@ function trFlash(area, pool) {
   });
 }
 
+
+// ================= LIVE TRAINER (v1.8.0) =================
+// Play preflop hands at an 8-max table. Frequencies come from rangedata.json (measured from the GTO Wizard charts, MTT chipEV).
+const LCOL = { allin: '#7A1C1C', raise: '#E59A94', call: '#6FAE68', check: '#6FAE68', fold: '#5B8AA6' };
+const LV = Object.assign({ hands: 'all', auto: false }, store.get('lv', {}));
+const LST = Object.assign({ n: 0, best: 0, mix: 0, err: 0, streak: 0, top: 0, pos: {}, sit: {} }, store.get('lst', {}));
+let LIVEKEY = null;
+document.addEventListener('keydown', ev => { if (LIVEKEY && !ev.metaKey && !ev.ctrlKey) LIVEKEY(ev); });
+const rdOf = (e) => RDF[e.file] || null;
+function findEntry(pos, stack, type, vs) { return RINDEX.find(x => x.pos === pos && x.stack === stack && x.type === type && (vs == null || x.vs === vs)); }
+function sizeOf(pos, stack, type, vs, dflt) { const x = findEntry(pos, stack, type, vs); const r = x && rdOf(x); return (r && r.raise_to) || dflt; }
+function actLabel(a, e, r) {
+  if (a === 'fold') return 'Fold';
+  if (a === 'check') return 'Check';
+  if (a === 'allin') return 'All-in ' + e.stack;
+  if (a === 'raise') return 'Raise ' + (r.raise_to || '');
+  if (a === 'call') return (e.type === 'rfi') ? 'Limp' : (e.type === 'vslimp') ? 'Limp behind' : 'Call';
+  return a;
+}
+// Previous action at the table for this spot -> {seat: {txt, amt, folded}}
+function tableState(e) {
+  const S = {}, st = e.stack, hero = e.pos, hi = POS.indexOf(hero);
+  POS.forEach(p => S[p] = { txt: '', amt: p === 'sb' ? 0.5 : p === 'bb' ? 1 : 0, folded: false, wait: false });
+  const fold = (p) => { if (p !== hero) { S[p].folded = true; S[p].txt = 'Fold'; } };
+  const vs = (e.vs || '').split('-');
+  const heroFirst = ['vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'].includes(e.type);
+  if (heroFirst) {
+    const x = vs[0];
+    POS.forEach(p => { if (p !== hero && p !== x) fold(p); });
+    if (e.type === 'vs3bet' || e.type === 'vsallin') {
+      const open = sizeOf(hero, st, 'rfi', null, 2.2); S[hero].amt = open; S[hero].txt = 'Raise ' + open;
+      if (e.type === 'vs3bet') { const tb = sizeOf(x, st, 'vsrfi', hero, Math.round(open * 3.5 * 10) / 10); S[x].amt = tb; S[x].txt = 'Raise ' + tb; }
+      else { S[x].amt = st; S[x].txt = 'All-in ' + st; }
+    } else {
+      S[hero].amt = 1; S[hero].txt = 'Limp';
+      if (e.type === 'limp-vsraise') { const rr = sizeOf(x, st, 'vslimp', hero, 3); S[x].amt = rr; S[x].txt = 'Raise ' + rr; }
+      else { S[x].amt = st; S[x].txt = 'All-in ' + st; }
+    }
+  } else {
+    POS.forEach((p, i) => { if (i < hi) fold(p); else if (i > hi) S[p].wait = true; });
+    if (e.type === 'vsrfi') { const x = vs[0]; const o = sizeOf(x, st, 'rfi', null, 2.2); S[x].folded = false; S[x].amt = o; S[x].txt = 'Raise ' + o; }
+    if (e.type === 'vsopenjam') { const x = vs[0]; S[x].folded = false; S[x].amt = st; S[x].txt = 'All-in ' + st; }
+    if (e.type === 'vslimp') vs.forEach(x => { if (S[x]) { S[x].folded = false; S[x].amt = 1; S[x].txt = 'Limp'; } });
+    if (e.type === 'vslimp-allin') { const [a, b] = vs; if (S[a]) { S[a].folded = false; S[a].amt = 1; S[a].txt = 'Limp'; } if (S[b]) { S[b].folded = false; S[b].wait = false; S[b].amt = st; S[b].txt = 'All-in ' + st; } }
+  }
+  const pot = Math.round((1 + POS.reduce((a, p) => a + S[p].amt, 0)) * 10) / 10;   // 1bb = big-blind ante
+  return { S, pot };
+}
+function dealCards(hand) {
+  const su = shuffle(['♠', '♥', '♦', '♣']);
+  const r1 = hand[0], r2 = hand[1];
+  if (hand.length === 2) return [r1 + su[0], r2 + su[1]];
+  if (hand[2] === 's') return [r1 + su[0], r2 + su[0]];
+  return [r1 + su[0], r2 + su[1]];
+}
+const combosOf = (hd) => hd.length === 2 ? 6 : hd[2] === 's' ? 4 : 12;
+function trickySet(r) {
+  const best = r.h.map(x => x.length > 1 ? x.slice(1).indexOf(Math.max(...x.slice(1))) : -1);
+  const t = new Set();
+  r.h.forEach((x, k) => {
+    if (x.length < 2) return;
+    if (Math.max(...x.slice(1)) < 85) { t.add(k); return; }
+    const i = Math.floor(k / 13), j = k % 13;
+    [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]].forEach(([a, b]) => { if (a >= 0 && a < 13 && b >= 0 && b < 13) { const n = a * 13 + b; if (best[n] >= 0 && best[n] !== best[k]) t.add(k); } });
+  });
+  return t;
+}
+function pickHand(r) {
+  const tr = LV.hands === 'tricky' ? trickySet(r) : null;
+  const cand = [];
+  r.h.forEach((x, k) => { if (x.length > 1 && x[0] > 0 && (!tr || !tr.size || tr.has(k))) cand.push([k, x[0] * combosOf(RD.hands[k])]); });
+  let t = cand.reduce((a, c) => a + c[1], 0), q = Math.random() * t;
+  for (const [k, w] of cand) { q -= w; if (q <= 0) return k; }
+  return cand.length ? cand[cand.length - 1][0] : 0;
+}
+function freqBar(r, x, e) {
+  const seg = r.acts.map((a, i) => x[i + 1] > 0 ? `<div style="flex:${x[i + 1]};background:${LCOL[a]}" title="${esc(actLabel(a, e, r))}"><span>${x[i + 1] >= 9 ? x[i + 1] + '%' : ''}</span></div>` : '').join('');
+  const leg = r.acts.map((a, i) => `<span class="fli"><i style="background:${LCOL[a]}"></i>${esc(actLabel(a, e, r))} <b>${x[i + 1]}%</b></span>`).join('');
+  return `<div class="fbar">${seg}</div><div class="flegend">${leg}</div>`;
+}
+function miniGrid(r, k0) {
+  const g = h('<div class="mgrid"></div>');
+  r.h.forEach((x, k) => {
+    let fill = '';
+    if (x.length > 1 && x[0] > 0) {
+      let acc = 0; const st = [];
+      r.acts.forEach((a, i) => { const v = x[i + 1]; if (v > 0) { st.push(`${LCOL[a]} ${acc}% ${acc + v}%`); acc += v; } });
+      fill = `<div class="fl" style="height:${Math.max(6, x[0])}%;background:linear-gradient(90deg, ${st.join(', ')})"></div>`;
+    }
+    const c = h(`<div class="mc${k === k0 ? ' me' : ''}${x[0] > 0 ? '' : ' out'}">${fill}<span>${RD.hands[k]}</span></div>`);
+    g.append(c);
+  });
+  return g;
+}
+function tableHTML(e, ts, cards) {
+  const hi = POS.indexOf(e.pos), n = POS.length;
+  let seats = '';
+  POS.forEach((p, i) => {
+    const rel = (i - hi + n) % n;                 // 0 = hero (bottom centre), clockwise
+    const ang = Math.PI / 2 + rel * 2 * Math.PI / n;
+    const x = 50 + 44 * Math.cos(ang), y = 50 + 40 * Math.sin(ang);
+    const s = ts.S[p];
+    const cls = p === e.pos ? 'hero' : s.folded ? 'fold' : s.wait ? 'wait' : 'act';
+    const tag = p === e.pos ? (s.txt ? s.txt : 'You') : s.txt || (s.wait ? '' : '');
+    const amt = s.amt > 0 && !(p === e.pos && false) ? `<div class="amt">${s.amt}bb</div>` : '';
+    seats += `<div class="lseat ${cls}" style="left:${x}%;top:${y}%"><div class="nm">${POS_LABEL[p]}${p === 'btn' ? ' <span class="dbtn">D</span>' : ''}</div><div class="sk">${e.stack}bb</div>${tag ? `<div class="tg">${esc(tag)}</div>` : ''}${amt}</div>`;
+  });
+  return `<div class="ltable"><div class="felt"><div class="pot">Pot ${ts.pot}bb</div><div class="hcards">${cardsHTML(cards.join(' '), true)}</div></div>${seats}</div>`;
+}
+function liveSave(e, grade) {
+  LST.n++; LST[grade]++;
+  if (grade !== 'err') { LST.streak++; LST.top = Math.max(LST.top, LST.streak); } else LST.streak = 0;
+  const up = (o, k) => { const v = o[k] || (o[k] = { n: 0, ok: 0 }); v.n++; if (grade !== 'err') v.ok++; };
+  up(LST.pos, e.pos); up(LST.sit, sitOf(e.type));
+  store.set('lst', LST);
+}
+function liveStatsCard(m) {
+  const c = h('<div class="card" style="margin-top:14px"><h2>Live trainer stats</h2></div>');
+  if (!LST.n) { c.append(h('<p class="muted">No hands played yet.</p>')); m.append(c); return; }
+  const pc = (a, b) => Math.round(100 * a / Math.max(1, b));
+  c.append(h(`<div class="stats"><span class="stat"><b>${LST.n}</b> hands</span><span class="stat">Best <b>${pc(LST.best, LST.n)}%</b></span><span class="stat">Mixed OK <b>${pc(LST.mix, LST.n)}%</b></span><span class="stat">Errors <b>${pc(LST.err, LST.n)}%</b></span><span class="stat">Streak <b>${LST.streak}</b> (record ${LST.top})</span></div>`));
+  const tb = (title, obj, lab, order) => {
+    const t = h(`<table class="hist" style="margin-top:10px"><thead><tr><th>${title}</th><th>Hands</th><th>Accuracy</th></tr></thead><tbody></tbody></table>`);
+    order.filter(k => obj[k]).forEach(k => { const v = obj[k]; const a = pc(v.ok, v.n); $('tbody', t).append(h(`<tr><td>${esc(lab(k))}</td><td>${v.n}</td><td><b style="color:${a >= 85 ? '#5E9C55' : a >= 70 ? '#C9A13B' : 'var(--clay)'}">${a}%</b></td></tr>`)); });
+    c.append(t);
+  };
+  tb('Position', LST.pos, p => POS_LABEL[p], POS);
+  tb('Situation', LST.sit, s => SIT[s], Object.keys(SIT));
+  const rb = h('<button class="btn ghost" style="margin-top:10px">Reset live stats</button>');
+  rb.onclick = () => { if (confirm('Clear live trainer stats?')) { Object.assign(LST, { n: 0, best: 0, mix: 0, err: 0, streak: 0, top: 0, pos: {}, sit: {} }); store.set('lst', LST); rerender(); } };
+  c.append(rb); m.append(c);
+}
+function trLive(area, pool) {
+  pool = pool.filter(e => rdOf(e));
+  if (!pool.length) { area.append(h('<p>No measured ranges for this filter. Re-import the latest DATA zip (it contains rangedata.json).</p>')); return; }
+  const e = pick(pool), r = rdOf(e), k = pickHand(r), x = r.h[k], hand = RD.hands[k];
+  const cards = dealCards(hand), ts = tableState(e);
+  area.append(h(`<div class="lhead"><b>${esc(POS_LABEL[e.pos])} · ${e.stack}bb</b> <span class="muted">· ${esc(spotLabel(e))}</span></div>`));
+  area.append(h(tableHTML(e, ts, cards)));
+  const btns = h('<div class="lbtns"></div>'); area.append(btns);
+  const res = h('<div></div>'); area.append(res);
+  let done = false;
+  const answer = (i) => {
+    if (done) return; done = true;
+    const f = x.slice(1), mx = Math.max(...f), fc = f[i];
+    const grade = fc >= mx - 2 ? 'best' : fc >= 15 ? 'mix' : 'err';
+    liveSave(e, grade);
+    if (grade === 'best') ses.ok++; else if (grade === 'mix') ses.mid++; else { ses.bad++; ses.wrong.push(e.file); }
+    btns.querySelectorAll('button').forEach((b, j) => { b.disabled = true; if (f[j] === mx) b.classList.add('isbest'); if (j === i) b.classList.add(grade === 'err' ? 'picked-bad' : 'picked'); });
+    const bestA = r.acts[f.indexOf(mx)];
+    const msg = grade === 'best' ? `✓ Best play — ${esc(actLabel(r.acts[i], e, r))} (${fc}%)`
+      : grade === 'mix' ? `◐ Correct (mixed) — ${esc(actLabel(r.acts[i], e, r))} is played ${fc}% of the time. Most frequent: ${esc(actLabel(bestA, e, r))} (${mx}%).`
+      : `✗ Error — ${esc(actLabel(r.acts[i], e, r))} ${fc > 0 ? 'only ' + fc + '% (too rare to count)' : 'is never played here'}. Best: ${esc(actLabel(bestA, e, r))} (${mx}%).`;
+    res.append(h(`<div class="fb ${grade === 'err' ? 'ko' : grade === 'mix' ? 'mid' : 'ok'}">${msg}</div>`));
+    res.append(h(`<p style="margin:12px 0 4px;font-weight:700">${hand} in this spot</p>`));
+    res.append(h(freqBar(r, x, e)));
+    if (x[0] < 100) res.append(h(`<p class="muted" style="font-size:12px;margin:4px 0 0">Only ${x[0]}% of ${hand} combos reach this spot (the rest left earlier in the hand).</p>`));
+    if (/lowres|approx/.test(r.check)) res.append(h('<p class="muted" style="font-size:12px;margin:4px 0 0">Very small range: frequencies are approximate (thin bars in the chart).</p>'));
+    const gw = h('<div class="mgwrap"><p class="muted" style="font-size:12px;margin:10px 0 4px">Whole range (height of each square = share of combos that reach this spot)</p></div>');
+    gw.append(miniGrid(r, k)); res.append(gw);
+    const nx = h('<div class="row" style="margin-top:12px"><button class="btn" id="lnext">Next hand →</button><button class="btn ghost" id="lchart">See chart</button><span class="muted" style="font-size:12px">Keys: 1-4 to act · Enter = next</span></div>');
+    res.append(nx);
+    $('#lnext', nx).onclick = () => { LIVEKEY = null; nextQ(); };
+    $('#lchart', nx).onclick = () => openLightbox(e);
+    LIVEKEY = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); LIVEKEY = null; nextQ(); } };
+    if (LV.auto && grade === 'best') setTimeout(() => { if (LIVEKEY && document.body.contains(nx)) { LIVEKEY = null; nextQ(); } }, 1200);
+  };
+  r.acts.forEach((a, i) => {
+    const b = h(`<button class="lbtn" style="--c:${LCOL[a]}"><span class="kn">${i + 1}</span>${esc(actLabel(a, e, r).toUpperCase())}</button>`);
+    b.onclick = () => answer(i); btns.append(b);
+  });
+  LIVEKEY = (ev) => { const n = Number(ev.key); if (n >= 1 && n <= r.acts.length) { ev.preventDefault(); answer(n - 1); } };
+}
+
 // ================= AJUSTES =================
 async function viewSettings(m) {
   const imported = await getMeta('importedAt').catch(() => null);
@@ -1408,3 +1789,191 @@ async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 boot();
+
+// ================================================================ COURSE (v1.13.0): one teaching path, search, touch glossary
+// path.json = levels -> modules -> lessons {level, module, order, short_title, learn, why_now, prereq[], mental}
+// glossary.json = {term: plain explanation}; keys.json / captions.json are optional (filled by later steps of the plan).
+function plLevel(n) { return PJ && PJ.levels ? PJ.levels.find(l => l.level === n) : null; }
+function plShort(f) { return f.pl && f.pl.short_title ? f.pl.short_title : f.title; }
+function plMissing(f) { return (f.pl && f.pl.prereq || []).filter(id => FBY[id] && !DONE.has(id)); }
+function plNext(f) { const j = PATH.indexOf(f); return j < 0 ? null : PATH.slice(j + 1).find(x => !DONE.has(x.id)) || PATH[j + 1] || null; }
+function mdLite(s) { return cardsHTML(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'); }
+
+function viewPath(m) {
+  const L = pathList();
+  if (!PJ) { m.append(h('<div class="card empty">This data zip has no course path yet. Re-import the latest PokerMasterclassCoach_DATA.zip in Settings.</div>')); return; }
+  const nextF = L.find(f => !DONE.has(f.id));
+  const nDone = L.filter(f => DONE.has(f.id)).length;
+  m.append(h('<a class="back" href="#/fichas">‹ Lessons</a>'));
+  const top = h(`<div class="card"><h2>Your course</h2>
+    <p class="muted" style="margin:0 0 10px">All ${L.length} lessons in one path, from the language of poker to exploits: ${PJ.levels.length} levels, ${PJ.modules.length} modules. Each module starts with the idea, then a simple system, then real hands and solver studies. Mental-game lessons close each level.</p>
+    <div class="pbar big"><div style="width:${100 * nDone / Math.max(1, L.length)}%"></div></div>
+    <p style="margin:8px 0"><b>${nDone}</b> of ${L.length} studied</p>
+    ${nextF ? `<a class="btn" href="#/ficha/${encodeURIComponent(nextF.id)}" id="cont">▶ ${nDone ? 'Continue' : 'Start'}: ${esc(plShort(nextF))}</a>
+      ${nextF.pl && nextF.pl.learn ? `<p class="muted" style="font-size:13px;margin:8px 0 0">${esc(nextF.pl.learn)}</p>` : ''}` : '<p>🎉 You have studied every lesson.</p>'}
+    <div class="row" style="margin-top:10px;gap:8px"><a class="btn ghost small" href="#/search">🔍 Search everything</a><a class="btn ghost small" href="#/glossary">📖 Glossary</a></div></div>`);
+  m.append(top);
+  const c = $('#cont', top); if (c) c.onclick = () => { lastList = L; store.set('fromPath', true); };
+  PJ.levels.forEach(Lv => {
+    const fs = L.filter(f => f.pl && f.pl.level === Lv.level); if (!fs.length) return;
+    const k = fs.filter(f => DONE.has(f.id)).length;
+    const d = h(`<details class="master plv"${nextF && nextF.pl && nextF.pl.level === Lv.level ? ' open' : ''}><summary><span class="code">L${Lv.level}</span><span>${esc(Lv.title.replace(/^Level \d+ · /, ''))}</span><span class="cnt2">${k}/${fs.length}</span></summary>
+      <p class="plintro">${esc(Lv.intro || '')}</p></details>`);
+    Lv.modules.forEach(mid => {
+      const M = PJ.modules.find(x => x.id === mid); if (!M) return;
+      const ms = M.lessons.map(id => FBY[id]).filter(Boolean); if (!ms.length) return;
+      const mk = ms.filter(f => DONE.has(f.id)).length;
+      const mb = h(`<div class="plmod"><div class="plmh"><b>${esc(M.title)}</b><span class="muted">${mk}/${ms.length}</span></div>
+        <details class="plmi"><summary>About this module</summary><p>${esc(M.intro || '')}</p></details></div>`);
+      ms.forEach((f, i) => {
+        const miss = plMissing(f).filter(id => id !== (ms[i - 1] || {}).id && id !== (PATH[PATH.indexOf(f) - 1] || {}).id);
+        const a = h(`<a class="pathrow${DONE.has(f.id) ? ' done' : ''}${f === nextF ? ' next' : ''}" href="#/ficha/${encodeURIComponent(f.id)}">
+          <span class="ck">${DONE.has(f.id) ? '✓' : f.pl.order || i + 1}</span><span class="pt">${esc(plShort(f))}<small>${esc(f.course)} · ${esc(f.title).slice(0, 80)}${miss.length ? ` · <span class="plneed">first: ${miss.map(id => esc(plShort(FBY[id]))).join(', ')}</span>` : ''}</small></span>
+          ${f.pl.mental ? '<span class="bd">Mental</span>' : `<span class="bd ${esc(f.value)}">${f.value === 'A' ? 'Core' : f.value === 'B' ? 'Useful' : 'Intro'}</span>`}</a>`);
+        a.onclick = () => { lastList = L; store.set('fromPath', true); };
+        mb.append(a);
+      });
+      d.append(mb);
+    });
+    m.append(d);
+  });
+}
+// lesson header / footer for the course path (used by viewFicha)
+function plHead(f, fromPath) {
+  if (!f.pl || !f.pl.mod) return '';
+  const Lv = plLevel(f.pl.level), M = f.pl.mod, miss = plMissing(f);
+  const first = f.pl.k === 1;
+  return `<div class="plcrumb">${Lv ? esc(Lv.title) : ''} › ${esc(M.title)} · lesson ${f.pl.k} of ${f.pl.kn}${fromPath ? ` · #${PATH.indexOf(f) + 1} of ${PATH.length}` : ''}</div>
+    ${first && M.intro ? `<div class="card plmodcard"><b>New module: ${esc(M.title)}</b><p>${esc(M.intro)}</p></div>` : ''}
+    ${f.pl.learn || f.pl.why_now ? `<div class="card pllearn">${f.pl.learn ? `<p>${esc(f.pl.learn)}</p>` : ''}${f.pl.why_now ? `<p class="muted"><b>Why now.</b> ${esc(f.pl.why_now)}</p>` : ''}</div>` : ''}
+    ${miss.length ? `<div class="card plwarn">Before this lesson, study: ${miss.map(id => `<a href="#/ficha/${encodeURIComponent(id)}">${esc(plShort(FBY[id]))}</a>`).join(' · ')}</div>` : ''}`;
+}
+function plFoot(f) {
+  if (!f.pl || !PJ) return '';
+  const n = plNext(f); if (!n) return '';
+  return `<a class="card plnext" href="#/ficha/${encodeURIComponent(n.id)}"><small>Next in the course</small><b>${esc(plShort(n))}</b>${n.pl && n.pl.learn ? `<span>${esc(n.pl.learn)}</span>` : ''}</a>`;
+}
+
+// ---------------------------------------------------------------- search everything  #/search
+var SRCH = { q: store.get('srch', ''), all: {} };
+function viewSearch(m) {
+  m.append(h('<h2>Search</h2>'));
+  const q = h(`<input class="search" placeholder="Search lessons, rules, Playbook and glossary: ‘squeeze’, ‘SPR’, ‘river overbet’…" value="${esc(SRCH.q)}">`);
+  const res = h('<div></div>'); m.append(q, res);
+  const lc = {};
+  const lessonText = (f) => lc[f.id] || (lc[f.id] = [f.title, plShort(f), f.pl && f.pl.learn, f.spot, FT[f.file], f.explain && Object.values(f.explain).join(' '), KEYX[f.id] && JSON.stringify(KEYX[f.id])].filter(Boolean).join(' ').toLowerCase());
+  const paint = () => {
+    res.innerHTML = ''; const s = q.value.trim().toLowerCase(); SRCH.q = q.value; store.set('srch', q.value);
+    if (s.length < 2) { res.append(h('<p class="muted">Type at least 2 letters.</p>')); return; }
+    const W = s.split(/\s+/), hit = (t) => W.every(w => t.includes(w));
+    const score = (t, title) => W.reduce((a, w) => a + (title.toLowerCase().includes(w) ? 5 : 0) + Math.min(5, t.split(w).length - 1), 0);
+    const groups = [];
+    const Ls = pathList().filter(f => hit(lessonText(f))).map(f => ({ s: score(lessonText(f), plShort(f) + ' ' + f.title), el: () => {
+      const a = h(`<a class="pathrow${DONE.has(f.id) ? ' done' : ''}" href="#/ficha/${encodeURIComponent(f.id)}"><span class="ck">${DONE.has(f.id) ? '✓' : (PATH.indexOf(f) + 1)}</span><span class="pt">${esc(plShort(f))}<small>${esc(f.course)} · ${esc(f.title)}${f.pl && f.pl.mod ? ' · ' + esc(f.pl.mod.title) : ''}</small></span></a>`);
+      a.onclick = () => { lastList = PATH; store.set('fromPath', true); }; return a; } }));
+    groups.push(['Lessons', Ls]);
+    const Rs = Object.values(RULE).filter(r => hit((r.code + ' ' + r.text + ' ' + (MASTER[r.master] ? MASTER[r.master].title : '') + ' ' + (r.explain ? Object.values(r.explain).join(' ') : '')).toLowerCase()))
+      .map(r => ({ s: score((r.text + ' ' + (r.explain ? Object.values(r.explain).join(' ') : '')).toLowerCase(), r.text), el: () => h(`<a class="pathrow" href="${ruleHref(r.master)}"><span class="ck" style="font-size:10px">${esc(r.code)}</span><span class="pt">${esc(r.text)}<small>${esc(MASTER[r.master] ? MASTER[r.master].title : '')}</small></span></a>`) }));
+    groups.push(['Rules', Rs]);
+    const Ps = pbItems().filter(x => hit((x.it.title + ' ' + x.it.text + ' ' + (x.it.example || '') + ' ' + (x.it.explain ? Object.values(x.it.explain).join(' ') : '')).toLowerCase()))
+      .map(x => ({ s: score((x.it.title + ' ' + x.it.text).toLowerCase(), x.it.title), el: () => h(`<a class="pathrow" href="#/playbook/${encodeURIComponent(x.s.id)}"><span class="ck">📘</span><span class="pt">${esc(x.it.title)}<small>${esc(x.s.title)} · ${esc(x.c.title)}</small></span></a>`) }));
+    groups.push(['Playbook', Ps]);
+    const Gs = Object.entries(GLOSS).filter(([t, d]) => hit((t + ' ' + d).toLowerCase())).map(([t, d]) => ({ s: score((t + ' ' + d).toLowerCase(), t) + (t.toLowerCase() === s ? 50 : 0), el: () => h(`<div class="pathrow"><span class="ck">📖</span><span class="pt">${esc(t)}<small>${esc(d)}</small></span></div>`) }));
+    groups.unshift(['Glossary', Gs]);
+    let n = 0;
+    groups.forEach(([name, xs]) => {
+      if (!xs.length) return; n += xs.length; xs.sort((a, b) => b.s - a.s);
+      const lim = SRCH.all[name] ? xs.length : 8;
+      const card = h(`<div class="card" style="margin-top:12px"><h3 style="margin:0 0 4px">${name} <span class="muted">${xs.length}</span></h3></div>`);
+      xs.slice(0, lim).forEach(x => card.append(x.el()));
+      if (xs.length > lim) { const b = h(`<button class="btn ghost small" style="margin-top:8px">Show all ${xs.length}</button>`); b.onclick = () => { SRCH.all[name] = 1; paint(); }; card.append(b); }
+      res.append(card);
+    });
+    if (!n) res.append(h('<p class="muted">Nothing found. Try fewer or shorter words.</p>'));
+    glossify(res);
+  };
+  let t = null; q.oninput = () => { clearTimeout(t); SRCH.all = {}; t = setTimeout(paint, 180); };
+  paint(); setTimeout(() => q.focus(), 50);
+}
+
+// ---------------------------------------------------------------- glossary  #/glossary + touch underline
+var GL_COMMON = new Set(['range', 'open', 'lead', 'flat', 'cover', 'pool', 'equity', 'exploit', 'tilt', 'bubble', 'bounty', 'limp', 'jam', 'outs', 'nuts', 'lead', 'brick', 'stab', 'induce', 'nudge', 'runout', 'solver', 'multiway', 'linear', 'capped', 'condensed']);
+var GLRE = null, GLMAP = {};
+function glOn() { return store.get('gloss', true); }
+function glBuild() {
+  if (GLRE) return GLRE;
+  GLMAP = {};
+  const terms = Object.keys(GLOSS).filter(t => !/[()]/.test(t) && (/[A-Z0-9\/\- ]/.test(t) || !GL_COMMON.has(t)));
+  terms.forEach(t => GLMAP[t.toLowerCase()] = t);
+  if (!terms.length) return null;
+  const rx = terms.sort((a, b) => b.length - a.length).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  GLRE = { cs: new RegExp('(^|[^A-Za-z0-9])(' + rx + ')(s?)(?![A-Za-z0-9])', 'g'), terms };
+  return GLRE;
+}
+// a term written in lower case in the glossary also matches a capital first letter; acronyms only match exactly
+function glFind(word) {
+  if (GLOSS[word]) return word;
+  const t = GLMAP[word.toLowerCase()]; if (!t) return null;
+  if (/[A-Z]/.test(t)) return null;                         // acronym: case must match
+  return word.toLowerCase() === t.toLowerCase() ? t : null;
+}
+function glossify(root) {
+  if (!root || !glOn() || !Object.keys(GLOSS).length) return;
+  const G = glBuild(); if (!G) return;
+  const used = new Set();
+  root.querySelectorAll('.gl').forEach(x => used.add(x.dataset.t));
+  const skip = 'a,button,input,textarea,select,summary,h1,h2,code,.code,.gl,svg,.chip,.bd,.ck,.lfkpi,.pc,.pcard,script,style,table';
+  const ci = new RegExp(G.cs.source, 'gi');
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => n.nodeValue.trim().length > 1 && !(n.parentElement && n.parentElement.closest(skip)) ? 1 : 2 });
+  const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach(n => {
+    const s = n.nodeValue; let out = '', last = 0, any = false, mm;
+    ci.lastIndex = 0;
+    while ((mm = ci.exec(s))) {
+      const word = mm[2], t = glFind(word);
+      if (!t || used.has(t)) continue;
+      used.add(t); any = true;
+      const st = mm.index + mm[1].length;
+      out += esc(s.slice(last, st)) + `<span class="gl" data-t="${esc(t)}" role="button" tabindex="0">${esc(word + mm[3])}</span>`;
+      last = st + word.length + mm[3].length;
+    }
+    if (!any) return;
+    const sp = document.createElement('span'); sp.innerHTML = out + esc(s.slice(last));
+    n.replaceWith(...sp.childNodes);
+  });
+}
+function glPop(el) {
+  glClose();
+  const t = el.dataset.t, d = GLOSS[t]; if (!d) return;
+  const p = h(`<div class="glpop" role="dialog"><b>${esc(t)}</b><p>${esc(d)}</p><a href="#/glossary">Open the glossary ›</a></div>`);
+  document.body.append(p);
+  const r = el.getBoundingClientRect(), W = Math.min(320, window.innerWidth - 20);
+  p.style.width = W + 'px';
+  p.style.left = Math.max(10, Math.min(window.innerWidth - W - 10, r.left + r.width / 2 - W / 2)) + window.scrollX + 'px';
+  const below = r.bottom + 8, ph = p.offsetHeight;
+  p.style.top = (below + ph > window.innerHeight - 10 && r.top - ph - 8 > 10 ? r.top - ph - 8 : below) + window.scrollY + 'px';
+}
+function glClose() { document.querySelectorAll('.glpop').forEach(x => x.remove()); }
+document.addEventListener('click', ev => {
+  const g = ev.target.closest && ev.target.closest('.gl');
+  if (g) { ev.preventDefault(); ev.stopPropagation(); glPop(g); return; }
+  if (!(ev.target.closest && ev.target.closest('.glpop'))) glClose();
+}, true);
+document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.classList && ev.target.classList.contains('gl')) glPop(ev.target); if (ev.key === 'Escape') glClose(); });
+window.addEventListener('hashchange', glClose);
+
+function viewGlossary(m) {
+  const T = Object.keys(GLOSS).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  m.append(h(`<h2>Glossary</h2><p class="muted" style="margin-top:0">${T.length} words and abbreviations used in the lessons, in plain language. In the lessons, the first time a word appears it is underlined: tap it to see this explanation.</p>`));
+  const tg = h(`<label class="row" style="gap:8px;margin:6px 0 10px"><input type="checkbox" ${glOn() ? 'checked' : ''}> Underline glossary words in lessons</label>`);
+  $('input', tg).onchange = (e) => store.set('gloss', e.target.checked);
+  const q = h('<input class="search" placeholder="Find a word: ‘SPR’, ‘blocker’, ‘ICM’…">');
+  const list = h('<div class="card glist"></div>');
+  m.append(tg, q, list);
+  const paint = () => { const s = q.value.trim().toLowerCase(); list.innerHTML = '';
+    const xs = T.filter(t => !s || (t + ' ' + GLOSS[t]).toLowerCase().includes(s));
+    let L0 = ''; xs.forEach(t => { const L = /[a-z]/i.test(t[0]) ? t[0].toUpperCase() : '#'; if (L !== L0 && !s) { list.append(h(`<div class="ghead">${L}</div>`)); L0 = L; }
+      list.append(h(`<div class="glrow"><b>${esc(t)}</b><span>${esc(GLOSS[t])}</span></div>`)); });
+    if (!xs.length) list.append(h('<p class="muted">No word matches.</p>')); };
+  q.oninput = paint; paint();
+}
