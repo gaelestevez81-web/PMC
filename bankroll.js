@@ -64,19 +64,23 @@ function brParseSummary(txt) {
 }
 
 // ---------------------------------------------------------------- storage
-let BT = null, BTMAX = {};
+let BT = null, BTMAX = {}, BHT = {};   // BHT (v1.16.0) = tournaments seen in your hand histories: 'room:tid' -> {name, date, n hands}
 async function brLoad(force) {
   if (BT && !force) return BT;
   try { BT = ((await idb('tours', 'readonly', s => s.getAll())) || []).sort((a, b) => a.ts - b.ts); } catch (e) { console.warn(e); BT = []; }
   BTMAX = (await getMeta('brtmax').catch(() => null)) || null;
-  if (!BTMAX) {   // first run after the update: table sizes from hands imported before v1.11
-    BTMAX = {};
-    try { const raw = (await idb('hands', 'readonly', s => s.getAll())) || []; raw.forEach(H => { if (H.tour && H.max) { const k = H.room + ':' + H.tour; BTMAX[k] = Math.max(BTMAX[k] || 0, H.max); } }); } catch (e) {}
-    await setMeta('brtmax', BTMAX).catch(() => {});
+  BHT = (await getMeta('brhtours').catch(() => null)) || null;
+  if (!BTMAX || !BHT) {   // first run after an update: rebuild from the hands already imported (one by one, low memory)
+    const tm = {}, ht = {};
+    const each = (H) => { if (!H.tour) return; const k = H.room + ':' + H.tour; if (H.max) tm[k] = Math.max(tm[k] || 0, H.max);
+      const o = ht[k] || (ht[k] = { name: H.tname || '', date: H.date, n: 0 }); o.n++; if (H.date < o.date) o.date = H.date; };
+    try { if (typeof lfEachHand === 'function') await lfEachHand(each); else ((await idb('hands', 'readonly', s => s.getAll())) || []).forEach(each); } catch (e) { console.warn(e); }
+    if (!BTMAX) { BTMAX = tm; await setMeta('brtmax', BTMAX).catch(() => {}); }
+    if (!BHT) { BHT = ht; await setMeta('brhtours', BHT).catch(() => {}); }
   }
   return BT;
 }
-async function brSaveImport(sums, tmax) {
+async function brSaveImport(sums, tmax, htours) {
   let added = 0, dup = 0;
   const have = new Set(((await idb('tours', 'readonly', s => s.getAllKeys())) || []));
   const neu = sums.filter(x => { if (have.has(x.id)) { dup++; return false; } have.add(x.id); added++; return true; });
@@ -84,8 +88,28 @@ async function brSaveImport(sums, tmax) {
   const cur = (await getMeta('brtmax').catch(() => null)) || {};
   Object.entries(tmax || {}).forEach(([k, v]) => { cur[k] = Math.max(cur[k] || 0, v); });
   await setMeta('brtmax', cur).catch(() => {});
+  if (htours && Object.keys(htours).length) {
+    const ht = (await getMeta('brhtours').catch(() => null)) || {};
+    Object.entries(htours).forEach(([k, v]) => { const o = ht[k]; if (!o) ht[k] = v; else { o.n = Math.max(o.n, v.n); if (v.date < o.date) o.date = v.date; if (!o.name) o.name = v.name; } });
+    await setMeta('brhtours', ht).catch(() => {});
+  }
   await brLoad(true);
   return { added, dup };
+}
+// v1.16.0: tournaments that are in your hand histories but have no Tournament summary (so Bankroll cannot count them)
+function brMissing(ym) {
+  const have = new Set((BT || []).map(t => t.id));
+  return Object.entries(BHT || {}).filter(([k, v]) => !have.has(k) && (!ym || v.date.startsWith(ym))).map(([k, v]) => Object.assign({ k }, v)).sort((a, b) => a.date < b.date ? -1 : 1);
+}
+const BR_MISS_HOW = 'GGPoker: open PokerCraft → Tournaments → pick the dates → tick the tournaments → <b>Download</b> → choose <b>Tournament summary</b> (not only hand histories). Then import that zip here.';
+function brMissingCard(ym) {
+  const L = brMissing(ym); if (!L.length) return null;
+  const by = {}; L.forEach(x => { const k = x.date.slice(0, 7); by[k] = (by[k] || 0) + 1; });
+  const c = h(`<div class="card brmiss" style="margin-top:12px"><h2>⚠️ ${L.length} tournament${L.length > 1 ? 's' : ''} without a summary</h2>
+    <p>You have hands from ${L.length > 1 ? 'these tournaments' : 'this tournament'}, but not ${L.length > 1 ? 'their' : 'its'} <b>Tournament summary</b> file, so Bankroll cannot count buy-in, place or prize. ${BR_MISS_HOW}</p>
+    <p class="muted" style="font-size:13px">${Object.entries(by).sort().map(([k, v]) => `${BR_MN[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}: <b>${v}</b>`).join(' · ')}</p>
+    <details><summary>See the list</summary><div class="brmissl">${L.slice(0, 300).map(x => `<div>${x.date} · ${esc(x.name || 'Tournament')} <span class="muted">#${esc(x.k.split(':')[1])} · ${x.n} hands</span></div>`).join('')}${L.length > 300 ? `<div class="muted">… and ${L.length - 300} more</div>` : ''}</div></details></div>`);
+  return c;
 }
 
 // ---------------------------------------------------------------- per tournament
@@ -266,12 +290,12 @@ function brStakes(m) {
 }
 function brTours(m) {
   const S = brYear(BR.ty);
-  if (!S.T.length) { m.append(h(`<div class="card empty">No tournament summaries for ${esc(BR.ty)} yet. <a href="#/bankroll/import">Import</a> your GGPoker zips: the same files you import for the Leak Finder.</div>`)); return; }
+  if (!S.T.length) { m.append(h(`<div class="card empty">No tournament summaries for ${esc(BR.ty)} yet. <a href="#/bankroll/import">Import</a> your GGPoker zips: the same files you import for the Leak Finder.</div>`)); const mc = brMissingCard(String(BR.ty)); if (mc) m.append(mc); return; }
   const c = h('<div class="card lffilt"></div>'); m.append(c);
   const months = [...new Set(S.T.map(x => +x.t.date.slice(5, 7)))].sort((a, b) => a - b);
   if (!BR.tm || !months.includes(BR.tm)) BR.tm = months[months.length - 1];
-  const r1 = chipRow(months, BR.tm, k => `${BR_MN[k - 1]} (${S.M[k - 1].n})`, k => { BR.tm = k; BR.tp = 0; saveBR(); rerender(); }); r1.prepend(h('<span class="lab">Month</span>'));
-  const F = { all: 'All', itm: 'ITM', pko: 'PKO', split: 'PKO to split', above: 'Needed selling', ft: 'Final tables' };
+  const r1 = chipRow(months, BR.tm, k => `${BR_MN[k - 1]} (${S.M[k - 1].mtts} entries)`, k => { BR.tm = k; BR.tp = 0; saveBR(); rerender(); }); r1.prepend(h('<span class="lab">Month</span>'));
+  const F = { all: 'All', itm: 'ITM', pko: 'PKO', split: 'PKO: type bounties', above: 'Needed selling', ft: 'Final tables' };
   const r2 = chipRow(Object.keys(F), BR.tf, k => F[k], k => { BR.tf = k; BR.tp = 0; saveBR(); rerender(); }); r2.prepend(h('<span class="lab">Show</span>'));
   [r1, r2].forEach(r => { r.querySelectorAll('.chip').forEach(x => x.classList.add('small')); c.append(r); });
   const R = S.M[BR.tm - 1];
@@ -279,11 +303,12 @@ function brTours(m) {
   const lim = (x) => R.prevBk == null ? null : R.prevBk / BR.bi[x.field[0]];
   L = L.filter({ all: () => true, itm: x => x.itm, pko: x => x.t.pko, split: x => x.t.pko && x.itm && x.bounty == null, above: x => lim(x) != null && x.buyin > lim(x) + 1e-9, ft: x => x.ft }[BR.tf] || (() => true));
   const k = h(`<div class="card" style="margin-top:12px"><div class="lfkpi">
-    <div><b>${R.mtts}</b><span>entries (${R.n} tournaments)</span></div><div><b>${R.itm}</b><span>ITM · ${brPct(R.itmPct)}</span></div>
+    <div><b>${R.mtts}</b><span>entries · ${R.n} tournaments (a re-entry = 1 tournament, 2 entries)</span></div><div><b>${R.itm}</b><span>ITM · ${brPct(R.itmPct)}</span></div>
     <div><b>${R.ft}</b><span>final tables</span></div><div><b>${brMoney(R.cost)}</b><span>buy-ins paid</span></div>
     <div><b>${brMoney(R.won)}</b><span>received (prizes + bounties)</span></div><div><b class="${R.net >= 0 ? 'brp' : 'brn'}">${brMoney(R.net, true)}</b><span>result</span></div></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0"><b>ITM</b> = cashed the regular prize. Normal tournaments: you received money. <b>PKO</b>: the summary mixes prize and bounties, so it counts as ITM when you finished inside the paid places (top ${BR.pkoPaid}% of the field — change it in Plan & settings). Tap ITM to correct one, and type the bounty money (PokerCraft shows it) to split prize and bounties. Final table = place ≤ table size of that tournament.${BR.cny ? ` ¥ → $ at ${BR.cny} ¥ per $.` : ''}</p></div>`);
   m.append(k);
+  { const mc = brMissingCard(R.mk); if (mc) m.append(mc); }
   const list = h('<div class="card" style="margin-top:12px"><div class="brtl"></div></div>'); m.append(list);
   const tl = $('.brtl', list);
   if (!L.length) tl.append(h('<p class="muted">Nothing with this filter.</p>'));
@@ -329,6 +354,7 @@ function brPlan(m) {
   rs.onclick = () => { if (!confirm('Remove all your manual ITM corrections and bounty amounts?')) return; BR.itmOv = {}; BR.bounty = {}; saveBR(); rerender(); };
   c.append(rs);
 }
+let BR_LASTMSG = '';
 function brImport(m) {
   const c = h(`<div class="card"><h2>Import tournament summaries</h2>
     <p>Choose the GGPoker <b>.zip</b> files (or .txt) downloaded from PokerCraft — the same files as for the Leak Finder. Every file is used: <b>Tournament summaries</b> go to Bankroll, <b>hand histories</b> go to the Leak Finder. Already imported tournaments and hands are skipped, so import each month's zips when the month ends.</p>
@@ -337,18 +363,20 @@ function brImport(m) {
     <div id="brmsg" class="muted" style="margin-top:10px"></div></div>`);
   m.append(c);
   const inp = $('#brfile', c), msg = $('#brmsg', c);
+  if (BR_LASTMSG) { msg.innerHTML = BR_LASTMSG; BR_LASTMSG = ''; }
   $('#brpick', c).onclick = () => inp.click();
   inp.onchange = async () => {
     const files = [...inp.files]; if (!files.length) return;
     try { const t = await lfImportFiles(files, s => msg.textContent = s);
-      msg.innerHTML = `<b>Done.</b> Tournament summaries: <b>${t.tours.added} new</b>, ${t.tours.dup} already imported${t.tours.bad ? ', ' + t.tours.bad + ' unfinished / unreadable' : ''}. Hands: ${t.added} new, ${t.dup} already imported.`;
-      inp.value = ''; const here = location.hash; setTimeout(() => { if (location.hash === here) go('#/bankroll/stakes'); }, 2200);
+      msg.innerHTML = `<b>Done.</b> Tournament summaries: <b>${t.tours.added} new</b>, ${t.tours.dup} already imported${t.tours.bad ? ', ' + t.tours.bad + ' unfinished / unreadable (' + esc(t.tours.badNames.join(', ')) + ')' : ''}. Hands: ${t.added} new, ${t.dup} already imported.${brMissing().length ? ' <b>' + brMissing().length + ' tournaments have hands but no summary</b> — see below.' : ''}`;
+      inp.value = ''; BR_LASTMSG = msg.innerHTML; rerender();
     } catch (e) { msg.textContent = 'Import failed: ' + e.message; }
   };
+  const mc = brMissingCard(); if (mc) m.append(mc);
   if (BT && BT.length) {
-    const by = {}; BT.forEach(t => { const k = t.room + ' · ' + t.date.slice(0, 7); by[k] = (by[k] || 0) + 1; });
+    const by = {}, en = {}; BT.forEach(t => { const k = t.room + ' · ' + t.date.slice(0, 7); by[k] = (by[k] || 0) + 1; en[k] = (en[k] || 0) + (t.ent || 1); });
     const s = h(`<div class="card" style="margin-top:12px"><h2>Stored on this device</h2><p><b>${BT.length}</b> tournaments · ${BT[0].date} to ${BT[BT.length - 1].date}</p>
-      <table class="hist lft"><thead><tr><th>Room · month</th><th>Tournaments</th></tr></thead><tbody>${Object.entries(by).sort().reverse().map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</tbody></table>
+      <table class="hist lft"><thead><tr><th>Room · month</th><th>Tournaments</th><th>Entries (with re-entries)</th></tr></thead><tbody>${Object.entries(by).sort().reverse().map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td><td>${en[k]}</td></tr>`).join('')}</tbody></table>
       <button class="btn ghost" id="brdel" style="margin-top:12px">Delete all tournament summaries</button></div>`);
     m.append(s);
     $('#brdel', s).onclick = async () => { if (!confirm('Delete all ' + BT.length + ' tournament summaries from this device? Your typed bankroll stays.')) return; await idb('tours', 'readwrite', st => { st.clear(); }); await brLoad(true); rerender(); };
@@ -444,7 +472,7 @@ function brSelection(m) {
     <div class="lfkpi"><div><b>${cnt.play}</b><span>played without selling</span></div><div><b>${cnt.sell}</b><span>require selling action</span></div><div><b>${BR.sel.length}</b><span>tournaments in the list</span></div></div>
     <div class="brsf" style="margin:10px 0"></div>
     <div class="brscroll"><table class="hist brtab brsel"><thead><tr>
-      <th>Tournament</th><th>Buy-in $</th><th>Guarantee $</th><th>% FA</th><th>Players</th><th>Field</th><th>BR needed</th><th>Sell?</th><th>Sell %</th><th>MU</th>
+      <th>Tournament</th><th class="brsort" data-s="p">Buy-in $ ${BR.ss === 'pa' ? '▲' : BR.ss === 'pd' ? '▼' : '↕'}</th><th>Guarantee $</th><th>% FA</th><th>Players</th><th class="brsort" data-s="f">Field ${BR.ss === 'fa' ? '▲' : BR.ss === 'fd' ? '▼' : '↕'}</th><th>BR needed</th><th>Sell?</th><th>Sell %</th><th>MU</th>
       <th>Turbo BR</th><th>Turbo sell</th><th>Hyper BR</th><th>Hyper sell</th><th></th></tr></thead><tbody></tbody></table></div>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0"><b>Players</b> = guarantee × % FA ÷ buy-in (FA 1.2 = the prize pool usually ends 20% above the guarantee), unless you typed the real field. <b>BR needed</b> = buy-ins for that field × buy-in. <b>Sell?</b> = YES when the bankroll needed is bigger than your bankroll. Turbo and Hyper need ${BR.turbo}× and ${BR.hyper}× (bankroll and % to sell), because they are more random.</p></div>`);
@@ -452,10 +480,20 @@ function brSelection(m) {
   const F = { all: 'All', play: 'No selling', sell: 'Sell action' };
   const sf = chipRow(Object.keys(F), BR.sf, k => F[k], k => { BR.sf = k; saveBR(); rerender(); });
   sf.prepend(h('<span class="lab">Show</span>')); sf.querySelectorAll('.chip').forEach(x => x.classList.add('small')); $('.brsf', c).append(sf);
+  // v1.16.0: sort (price / field); new tournaments are added at the end of the list, the sort shows them in place
+  const SO = { list: 'List order', pa: 'Price ↑', pd: 'Price ↓', fa: 'Field ↑', fd: 'Field ↓' };
+  if (!SO[BR.ss]) BR.ss = 'list';
+  const so = chipRow(Object.keys(SO), BR.ss, k => SO[k], k => { BR.ss = k; saveBR(); rerender(); });
+  so.prepend(h('<span class="lab">Sort</span>')); so.querySelectorAll('.chip').forEach(x => x.classList.add('small')); $('.brsf', c).append(so);
+  c.querySelectorAll('th.brsort').forEach(th => th.onclick = () => { const k = th.dataset.s; BR.ss = BR.ss === k + 'a' ? k + 'd' : k + 'a'; saveBR(); rerender(); });
   const tb = $('tbody', c);
   const inp = (row, k, cls = 'small') => { const i = h(`<input type="number" step="any" inputmode="decimal" class="brin ${cls}" value="${row[k] ?? ''}">`);
     i.onchange = () => { row[k] = i.value === '' ? (k === 'fa' ? 1.2 : 0) : +i.value; saveBR(); rerender(); }; return i; };
-  rows.filter(({ x }) => BR.sf === 'all' || (x.ok && (BR.sf === 'sell') === x.sell)).forEach(({ r, i, x }) => {
+  const pv = ({ r }) => +r.bi || 0, fv = ({ x }) => x.ok ? +x.avp || 0 : 0;
+  const cmp = { pa: (a, b) => pv(a) - pv(b) || fv(a) - fv(b), pd: (a, b) => pv(b) - pv(a) || fv(b) - fv(a), fa: (a, b) => fv(a) - fv(b) || pv(a) - pv(b), fd: (a, b) => fv(b) - fv(a) || pv(b) - pv(a) }[BR.ss];
+  const shown = rows.filter(({ x }) => BR.sf === 'all' || (x.ok && (BR.sf === 'sell') === x.sell));
+  if (cmp) shown.sort(cmp);
+  shown.forEach(({ r, i, x }) => {
     const tr = h('<tr></tr>');
     const td = (v) => { const t = h('<td></td>'); typeof v === 'string' ? t.innerHTML = v : t.append(v); tr.append(t); };
     td(r.name ? `<span class="brnm" title="${esc(r.name)}">${esc(r.name)}</span>` : `<span class="muted">#${i + 1}</span>`);
@@ -504,3 +542,5 @@ function brSelling(m) {
   const tb = $('tbody', c);
   BR_LEVELS.forEach(A => tb.append(h(`<tr><th>${A}</th>${BR_FIELDS.map(([k]) => `<td>${brSellFmt(brSellAt(k, A, bk))}</td>`).join('')}</tr>`)));
 }
+
+/* v1.16.0 */

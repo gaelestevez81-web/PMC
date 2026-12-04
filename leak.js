@@ -96,7 +96,7 @@ function lfFinish(H, d) {
   if (d) { const z = (n) => String(n).padStart(2, '0'); H.date = `${d.y}-${z(d.mo)}-${z(d.d)}`; H.ts = Date.UTC(d.y, d.mo - 1, d.d, d.h, d.mi, d.s); }
   H.id = H.room + ':' + H.hid;
   H.board = H.board.slice(0, 5).join('');
-  if (!H.bb && H.hb) H.bb = H.hb; if (!H.sb && H.hsb) H.sb = H.hsb; delete H.hb; delete H.hsb;
+  if (H.hb && (!H.bb || H.bb < H.hb)) H.bb = H.hb; if (H.hsb && (!H.sb || H.sb < H.hsb)) H.sb = H.hsb;   // v1.16.0: a short all-in blind post is not the blind level delete H.hb; delete H.hsb;
   return H;
 }
 function lfParseStd(L) {
@@ -548,14 +548,33 @@ const lfYou = (D) => D.real && D.real !== D.act ? `${D.real} (= chart's ${D.act}
 const lfIsICM = (H) => !!(H.tour && LFICM[H.tour] != null && H.ts >= LFICM[H.tour]);
 const lfPct = (y, n) => n ? Math.round(100 * y / n) : null;
 const lfFmtP = (v) => v == null ? '–' : Math.round(v) + '%';
+// v1.16.0: hands are read one by one (cursor) and only a slim copy stays in memory (id, dates, tournament, cards + analysis).
+// The full hand (seats, actions, board) is read again from IndexedDB only when you open or export it (lfFull).
+// Before, every hand stayed in memory twice: with several months imported the page ran out of memory and reloaded blank.
+const LF_SLIM = ['id', 'room', 'hid', 'date', 'ts', 'tour', 'tname', 'max', 'cards', 'bb'];
+async function lfEachHand(fn) {
+  const d = await db();
+  await new Promise((res, rej) => {
+    const tx = d.transaction('hands', 'readonly'), rq = tx.objectStore('hands').openCursor();
+    rq.onsuccess = () => { const c = rq.result; if (!c) return; try { fn(c.value); } catch (e) { console.warn(e); } c.continue(); };
+    tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+  });
+}
 async function lfLoad(force) {
   if (LH && !force) return LH;
-  let raw = [];
-  try { raw = (await idb('hands', 'readonly', s => s.getAll())) || []; } catch (e) { console.warn(e); }
   LF_HIDX = null;
-  LH = raw.map(H => { try { H.A = lfAnalyze(H); } catch (e) { console.warn('analyse', H.id, e); H.A = null; } return H; })
-    .filter(H => H.A).sort((a, b) => a.ts - b.ts);
+  const out = [];
+  try {
+    await lfEachHand(H => { let A = null; try { A = lfAnalyze(H); } catch (e) { console.warn('analyse', H.id, e); }
+      if (!A) return; const S = { A }; LF_SLIM.forEach(k => { if (H[k] !== undefined) S[k] = H[k]; }); out.push(S); });
+  } catch (e) { console.warn(e); }
+  LH = out.sort((a, b) => a.ts - b.ts);
   return LH;
+}
+async function lfFull(H) {
+  if (H.seats) return H;
+  try { const F = await idb('hands', 'readonly', s => s.get(H.id)); if (F) { F.A = H.A; return F; } } catch (e) { console.warn(e); }
+  return H;
 }
 function lfFilter(opt = {}) {
   const y = opt.y !== undefined ? opt.y : LFS.y, mo = opt.m !== undefined ? opt.m : LFS.m, d = opt.d !== undefined ? opt.d : LFS.d;
@@ -722,7 +741,8 @@ function lfDownload(text, name) {
   const b = new Blob([text], { type: 'text/plain' }); const a = document.createElement('a');
   a.href = URL.createObjectURL(b); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
-function lfOpenHand(H) {
+async function lfOpenHand(H0) {
+  const H = await lfFull(H0);
   openModal(`Hand ${H.hid}`, (b) => {
     b.append(h(`<pre class="lfhand">${esc(lfHandText(H))}</pre>`));
     const row = h('<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:10px"></div>'); b.append(row);
@@ -748,34 +768,49 @@ function lfCopy(text, btn) {
 // =====================================================================================
 // 7. IMPORT
 // =====================================================================================
-async function lfImportFiles(files, onMsg) {
-  const tot = { files: 0, parsed: 0, added: 0, dup: 0, errors: 0, nohero: 0, notholdem: 0, rooms: {}, tours: { added: 0, dup: 0, bad: 0 } };
-  const sums = [], tmax = {};   // v1.11.0: tournament summaries -> Bankroll; table size per tournament -> final tables
+async function lfImportFiles(files, onMsg) {   // v1.16.0: streams file by file (low memory); summaries saved after every zip
+  const tot = { files: 0, parsed: 0, added: 0, dup: 0, errors: 0, nohero: 0, notholdem: 0, rooms: {}, tours: { added: 0, dup: 0, bad: 0, badNames: [] } };
   let keys = new Set(); try { keys = new Set(await idb('hands', 'readonly', s => s.getAllKeys())); } catch (e) {}
-  const texts = [];
-  for (const f of files) {
-    if (/\.zip$/i.test(f.name)) {
-      const z = await JSZip.loadAsync(f);
-      for (const name of Object.keys(z.files)) if (!z.files[name].dir && /\.txt$/i.test(name)) texts.push([name, await z.files[name].async('string')]);
-    } else texts.push([f.name, await f.text()]);
-  }
   let batch = [];
   const flush = async () => { if (!batch.length) return; const b = batch; batch = []; await idb('hands', 'readwrite', s => { b.forEach(x => s.put(x)); }); };
-  for (const [name, txt] of texts) {
-    tot.files++; onMsg && onMsg(`Reading ${name} (${tot.files}/${texts.length})…`);
-    if (typeof brIsSummary === 'function' && brIsSummary(txt)) { const t = brParseSummary(txt); if (t) sums.push(t); else tot.tours.bad++; continue; }
-    const r = lfParseText(txt);
-    tot.errors += r.errors; tot.nohero += r.nohero; tot.notholdem += r.notholdem;
-    for (const H of r.hands) {
-      tot.parsed++; tot.rooms[H.room] = (tot.rooms[H.room] || 0) + 1;
-      if (H.tour && H.max) { const k = H.room + ':' + H.tour; tmax[k] = Math.max(tmax[k] || 0, H.max); }
-      if (keys.has(H.id)) { tot.dup++; continue; }
-      keys.add(H.id); batch.push(H); tot.added++;
-      if (batch.length >= 400) await flush();
-    }
+  let sums = [], tmax = {}, htours = {};
+  const save = async () => {
+    await flush();
+    if (typeof brSaveImport === 'function' && (sums.length || Object.keys(tmax).length || Object.keys(htours).length)) {
+      const r = await brSaveImport(sums, tmax, htours, true); tot.tours.added += r.added; tot.tours.dup += r.dup; }
+    sums = []; tmax = {}; htours = {};
+  };
+  const one = async (name, txt) => {
+    tot.files++;
+    try {
+      if (typeof brIsSummary === 'function' && brIsSummary(txt)) { const t = brParseSummary(txt); if (t) sums.push(t); else { tot.tours.bad++; if (tot.tours.badNames.length < 8) tot.tours.badNames.push(name.split('/').pop()); } return; }
+      const r = lfParseText(txt);
+      tot.errors += r.errors; tot.nohero += r.nohero; tot.notholdem += r.notholdem;
+      for (const H of r.hands) {
+        tot.parsed++; tot.rooms[H.room] = (tot.rooms[H.room] || 0) + 1;
+        if (H.tour) { const k = H.room + ':' + H.tour; if (H.max) tmax[k] = Math.max(tmax[k] || 0, H.max);
+          const o = htours[k] || (htours[k] = { name: H.tname || '', date: H.date, n: 0 }); o.n++; if (H.date < o.date) o.date = H.date; }
+        if (keys.has(H.id)) { tot.dup++; continue; }
+        keys.add(H.id); batch.push(H); tot.added++;
+        if (batch.length >= 400) await flush();
+      }
+    } catch (e) { console.warn('import', name, e); tot.errors++; }
+  };
+  for (let fi = 0; fi < files.length; fi++) {
+    const f = files[fi];
+    const pre = files.length > 1 ? `File ${fi + 1}/${files.length} · ` : '';
+    if (/\.zip$/i.test(f.name)) {
+      const z = await JSZip.loadAsync(f);
+      const names = Object.keys(z.files).filter(n => !z.files[n].dir && /\.txt$/i.test(n));
+      for (let i = 0; i < names.length; i++) {
+        if (i % 5 === 0) onMsg && onMsg(`${pre}${f.name}: ${i + 1}/${names.length} files · ${tot.added} new hands…`);
+        await one(names[i], await z.files[names[i]].async('string'));
+      }
+    } else { onMsg && onMsg(`${pre}Reading ${f.name}…`); await one(f.name, await f.text()); }
+    await save();
   }
-  await flush();
-  if (typeof brSaveImport === 'function' && (sums.length || Object.keys(tmax).length)) { const r = await brSaveImport(sums, tmax); tot.tours.added = r.added; tot.tours.dup = r.dup; }
+  await save();
+  onMsg && onMsg('Analysing your hands…');
   await lfLoad(true);
   return tot;
 }
@@ -985,8 +1020,8 @@ function lfHands(m) {
   if (fx) hs = hs.filter(fx);
   const per = 50, pages = Math.max(1, Math.ceil(hs.length / per)); LFS.page = Math.min(LFS.page, pages - 1);
   const bar = h(`<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0"><b>${hs.length}</b> hands · selected <b id="lfseln">${LFSEL.size}</b></div>`); c.append(bar);
-  const cp = h('<button class="btn small">Copy selected for Claude</button>'); cp.onclick = () => { const sel = LH.filter(H => LFSEL.has(H.id)); if (!sel.length) return alert('Select hands first (tick the boxes).'); lfCopy(lfExport(sel), cp); };
-  const dl = h('<button class="btn ghost small">Download .txt</button>'); dl.onclick = () => { const sel = LH.filter(H => LFSEL.has(H.id)); if (!sel.length) return alert('Select hands first (tick the boxes).'); lfDownload(lfExport(sel), 'hands-for-claude.txt'); };
+  const cp = h('<button class="btn small">Copy selected for Claude</button>'); cp.onclick = async () => { let sel = LH.filter(H => LFSEL.has(H.id)); if (!sel.length) return alert('Select hands first (tick the boxes).'); sel = await Promise.all(sel.map(lfFull)); lfCopy(lfExport(sel), cp); };
+  const dl = h('<button class="btn ghost small">Download .txt</button>'); dl.onclick = async () => { let sel = LH.filter(H => LFSEL.has(H.id)); if (!sel.length) return alert('Select hands first (tick the boxes).'); sel = await Promise.all(sel.map(lfFull)); lfDownload(lfExport(sel), 'hands-for-claude.txt'); };
   const top = h('<button class="btn ghost small">Select the 20 biggest preflop errors</button>');
   top.onclick = () => { lfDecs(hs).filter(([, D]) => D.grade !== 'good').sort((a, b) => (b[1].bestF - b[1].f) - (a[1].bestF - a[1].f)).slice(0, 20).forEach(([H]) => LFSEL.add(H.id)); rerender(); };
   const clr = h('<button class="btn ghost small">Clear selection</button>'); clr.onclick = () => { LFSEL.clear(); rerender(); };

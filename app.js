@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.15.0';
+const VERSION = '1.16.1';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -388,7 +388,22 @@ function route() {
   if (isBack && NAV.scroll[hash] != null) { const y = NAV.scroll[hash]; const rs = () => window.scrollTo(0, y); rs(); setTimeout(rs, 80); setTimeout(rs, 350); }
   else if (!route.keepScroll) window.scrollTo(0, 0);
   route.keepScroll = false;
+  applyZoom();
   fitAll();
+}
+
+// ---------- v1.16.0: page zoom (bottom bar), remembered per section (ranges, trainer, lessons...) ----------
+const ZOOM = store.get('pzoom', {});
+const zoomKey = () => ((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]) || 'home';
+function applyZoom() {
+  const k = zoomKey(), z = ZOOM[k] || 1, m = document.getElementById('main');
+  if (m) m.style.zoom = z === 1 ? '' : z;
+  const b = document.getElementById('zpct'); if (b) b.textContent = Math.round(z * 100) + '%';
+}
+function setZoom(d) {
+  const k = zoomKey(); let z = d === 0 ? 1 : Math.round(((ZOOM[k] || 1) + d) * 100) / 100;
+  z = Math.max(0.6, Math.min(2.5, z)); if (z === 1) delete ZOOM[k]; else ZOOM[k] = z;
+  store.set('pzoom', ZOOM); applyZoom(); setTimeout(fitAll, 30);
 }
 function goBack() {
   if (NAV.stack.length >= 2) { navBack = true; location.hash = NAV.stack[NAV.stack.length - 2]; }
@@ -1187,6 +1202,7 @@ function stackDrill(m) {
       }
       const w = $('.dwhy', c); w.style.display = '';
       w.append(h(`<div class="answer">${ok ? '✓ Correct' : '✗ The coach plays'}: ${cardsHTML(sp.opts[0])}</div>`));
+      { const nt = h(`<div class="row" style="margin:8px 0"><button class="btn small">${drill.demo ? 'Done' : 'Next spot →'}</button></div>`); $('button', nt).onclick = () => { if (drill.demo) { drill = null; go('#/stack'); } else { drill.i++; rerender(); } }; w.append(nt); }
       if (sp.idea) w.append(h(`<div class="sxidea">💡 <b>The idea:</b> ${cardsHTML(sp.idea)}</div>`));
       if (!drill.demo) { const r = SXR[sp.id], bx = sxBox(r); w.append(h(`<p class="muted" style="font-size:12px;margin:6px 0 0">${!ok ? (retry ? 'Missed again — it comes back tomorrow.' : 'Missed — this spot comes back in a few spots (new suits) and again tomorrow.') : bx >= SX_MASTER ? `Mastered ★ — next review in ${SX_DAYS[bx]} days.` : `Box ${bx}/5 — next review in ${SX_DAYS[bx]} day${SX_DAYS[bx] === 1 ? '' : 's'}.`}</p>`)); }
       w.append(h(`<p style="line-height:1.5">${cardsHTML(sp.why)}</p>`));
@@ -1658,20 +1674,25 @@ function miniGrid(r, k0) {
   });
   return g;
 }
-function tableHTML(e, ts, cards) {
+function tableHTML(e, ts, cards) {   // v1.16.0: seats outside the felt, each action in front of its seat (like a poker room)
   const hi = POS.indexOf(e.pos), n = POS.length;
-  let seats = '';
+  let seats = '', bets = '';
   POS.forEach((p, i) => {
     const rel = (i - hi + n) % n;                 // 0 = hero (bottom centre), clockwise
-    const ang = Math.PI / 2 + rel * 2 * Math.PI / n;
-    const x = 50 + 44 * Math.cos(ang), y = 50 + 40 * Math.sin(ang);
+    const ang = Math.PI / 2 + rel * 2 * Math.PI / n, cx = Math.cos(ang), cy = Math.sin(ang);
+    const x = 50 + 45 * cx, y = 50 + 42 * cy;     // seat on the rail
+    const bx = 50 + 27 * cx, by = 50 + 25 * cy;   // bet / action in front of the seat, on the felt
     const s = ts.S[p];
     const cls = p === e.pos ? 'hero' : s.folded ? 'fold' : s.wait ? 'wait' : 'act';
-    const tag = p === e.pos ? (s.txt ? s.txt : 'You') : s.txt || (s.wait ? '' : '');
-    const amt = s.amt > 0 && !(p === e.pos && false) ? `<div class="amt">${s.amt}bb</div>` : '';
-    seats += `<div class="lseat ${cls}" style="left:${x}%;top:${y}%"><div class="nm">${POS_LABEL[p]}${p === 'btn' ? ' <span class="dbtn">D</span>' : ''}</div><div class="sk">${e.stack}bb</div>${tag ? `<div class="tg">${esc(tag)}</div>` : ''}${amt}</div>`;
+    seats += `<div class="lseat ${cls}" style="left:${x}%;top:${y}%"><div class="nm">${POS_LABEL[p]}${p === e.pos ? ' <small>you</small>' : ''}</div><div class="sk">${e.stack}bb</div></div>`;
+    if (p === 'btn') bets += `<div class="dbtn ldb" style="left:${50 + 36 * Math.cos(ang + 0.32)}%;top:${50 + 34 * Math.sin(ang + 0.32)}%">D</div>`;
+    let lab = '', amt = s.amt > 0 ? s.amt : 0, k = 'bet';
+    if (s.folded) { lab = 'Fold'; amt = 0; k = 'fold'; }
+    else if (s.txt) { lab = s.txt.replace(/\s+[\d.]+$/, ''); if (/^All-in/.test(s.txt)) k = 'allin'; }
+    else if (amt) lab = p === 'sb' ? 'SB' : p === 'bb' ? 'BB' : '';
+    if (lab || amt) bets += `<div class="lbet ${k}${p === e.pos ? ' me' : ''}" style="left:${bx}%;top:${by}%">${amt ? '<i class="lchip"></i>' : ''}<b>${esc(lab)}</b>${amt ? ` <span>${amt}bb</span>` : ''}</div>`;
   });
-  return `<div class="ltable"><div class="felt"><div class="pot">Pot ${ts.pot}bb</div><div class="hcards">${cardsHTML(cards.join(' '), true)}</div></div>${seats}</div>`;
+  return `<div class="ltable"><div class="felt"><div class="pot">Pot ${ts.pot}bb</div><div class="hcards">${cardsHTML(cards.join(' '), true)}</div></div>${bets}${seats}</div>`;
 }
 function liveSave(e, grade) {
   LST.n++; LST[grade]++;
@@ -1718,17 +1739,19 @@ function trLive(area, pool) {
       : grade === 'mix' ? `◐ Correct (mixed) — ${esc(actLabel(r.acts[i], e, r))} is played ${fc}% of the time. Most frequent: ${esc(actLabel(bestA, e, r))} (${mx}%).`
       : `✗ Error — ${esc(actLabel(r.acts[i], e, r))} ${fc > 0 ? 'only ' + fc + '% (too rare to count)' : 'is never played here'}. Best: ${esc(actLabel(bestA, e, r))} (${mx}%).`;
     res.append(h(`<div class="fb ${grade === 'err' ? 'ko' : grade === 'mix' ? 'mid' : 'ok'}">${msg}</div>`));
+    // v1.16.0: Next hand / See chart right under the answer; the range comes after
+    const nx = h('<div class="row lnextrow" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" id="lnext">Next hand →</button><button class="btn ghost" id="lchart">See chart</button><span class="muted" style="font-size:12px">Keys: 1-4 to act · Enter = next</span></div>');
+    res.append(nx);
     res.append(h(`<p style="margin:12px 0 4px;font-weight:700">${hand} in this spot</p>`));
     res.append(h(freqBar(r, x, e)));
     if (x[0] < 100) res.append(h(`<p class="muted" style="font-size:12px;margin:4px 0 0">Only ${x[0]}% of ${hand} combos reach this spot (the rest left earlier in the hand).</p>`));
     if (/lowres|approx/.test(r.check)) res.append(h('<p class="muted" style="font-size:12px;margin:4px 0 0">Very small range: frequencies are approximate (thin bars in the chart).</p>'));
     const gw = h('<div class="mgwrap"><p class="muted" style="font-size:12px;margin:10px 0 4px">Whole range (height of each square = share of combos that reach this spot)</p></div>');
     gw.append(miniGrid(r, k)); res.append(gw);
-    const nx = h('<div class="row" style="margin-top:12px"><button class="btn" id="lnext">Next hand →</button><button class="btn ghost" id="lchart">See chart</button><span class="muted" style="font-size:12px">Keys: 1-4 to act · Enter = next</span></div>');
-    res.append(nx);
     $('#lnext', nx).onclick = () => { LIVEKEY = null; nextQ(); };
     $('#lchart', nx).onclick = () => openLightbox(e);
     LIVEKEY = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); LIVEKEY = null; nextQ(); } };
+    requestAnimationFrame(() => { const rb = nx.getBoundingClientRect(); if (rb.bottom > window.innerHeight - 80) window.scrollBy({ top: rb.bottom - window.innerHeight + 100, behavior: 'smooth' }); });
     if (LV.auto && grade === 'best') setTimeout(() => { if (LIVEKEY && document.body.contains(nx)) { LIVEKEY = null; nextQ(); } }, 1200);
   };
   r.acts.forEach((a, i) => {
@@ -1780,6 +1803,7 @@ async function boot() {
   $('#darkfab').onclick = () => setDark(!document.body.classList.contains('dark'));
   $('#navback').onclick = goBack;
   $('#navhome').onclick = () => go('#/home');
+  $('#zin').onclick = () => setZoom(0.1); $('#zout').onclick = () => setZoom(-0.1); $('#zpct').onclick = () => setZoom(0);
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') { if (!$('#lightbox').classList.contains('hidden')) $('#lb-close').click(); else closeModal(); } });
   $('#lb-zoom-in').onclick = () => zoomLB(0.5);
   $('#lb-zoom-out').onclick = () => zoomLB(-0.5);
