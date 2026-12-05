@@ -1,4 +1,4 @@
-/* Poker Masterclass Coach — LEAK FINDER (v1.9.0; monthly score v1.11.0)
+/* Poker Masterclass Coach — LEAK FINDER (v1.9.0; monthly score v1.11.0; Fix leaks & Study v1.19.0)
    Imports hand histories (PokerStars, GGPoker, CoinPoker, Winamax, 888poker and other PokerStars-style rooms),
    keeps every hand on this device (IndexedDB store 'hands'), grades each verifiable preflop decision against the
    measured GTO Wizard charts (rangedata.json) and checks postflop patterns against the course's numeric rules.
@@ -313,6 +313,7 @@ function lfGrade(rr, hand, act, commit) {
   return { grade, act: a, f, best: rr.acts[bi], bestF: mx, w: x[0], freqs: fr };
 }
 const lfR = (v) => Math.round(v * 10) / 10;
+const LF_EVST = { cbet: 1, ftcb: 1, xr: 1, xrtp: 1, stab: 1, fold1: 1, barrel: 2, fold2: 2, rvalue: 3, fold3: 3 };   // street of each postflop event
 function lfAnalyze(H) {
   const P = lfPositions(H); if (!P) return null;
   const pos = P.pos, n = H.seats.length, hero = H.hi, bb = H.bb || 1;
@@ -390,7 +391,8 @@ function lfAnalyze(H) {
       srp: raises.length === 1, eff: hu ? lfR(Math.min(stk(hero), stk(vil))) : A.stackBB, tex: lfTexture(board.slice(0, 3)), str: [], sd: false, wsd: false, ev: [] };
     for (let s = 1; s <= 3; s++) O.str[s] = board.length >= s + 2 ? lfStrength(LFP.cards(H.cards), board.slice(0, s + 2)) : null;
     const st = (s) => H.acts.filter(a => a[0] === s);
-    const ev = (k, ok, extra) => O.ev.push(Object.assign({ k, ok: ok ? 1 : 0 }, extra || {}));
+    // v1.19.0: every postflop event also stores the pot (bb) of its street, so Fix leaks & Study can estimate what a leak costs
+    const ev = (k, ok, extra) => { const s = LF_EVST[k]; O.ev.push(Object.assign({ k, ok: ok ? 1 : 0 }, s ? { pot: lfR(potAt(s) / bb) } : {}, extra || {})); };
     // per-street helper: hero's first action and the first bet before hero
     const info = (s) => {
       const L = st(s); const pot = potAt(s); let firstBet = null, heroFirst = null, potB = pot, heroAfterBet = null, betSize = 0;
@@ -821,7 +823,7 @@ async function lfImportFiles(files, onMsg) {   // v1.16.0: streams file by file 
 // =====================================================================================
 // 8. VIEWS  (#/leaks, #/leaks/<tab>)
 // =====================================================================================
-const LF_TABS = [['overview', 'Overview'], ['score', 'Monthly score'], ['ranges', 'Preflop ranges'], ['post', 'Postflop'], ['top', 'Top 5 leaks'], ['hands', 'Hands'], ['import', 'Import']];
+const LF_TABS = [['overview', 'Overview'], ['fix', 'Fix leaks & Study'], ['score', 'Monthly score'], ['ranges', 'Preflop ranges'], ['post', 'Postflop'], ['top', 'Top 5 leaks'], ['hands', 'Hands'], ['import', 'Import']];
 async function viewLeaks(m, args) {
   const tab = args[0] || 'overview';
   m.append(h(`<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><h2 style="margin:0">Leak Finder</h2></div>`));
@@ -835,7 +837,7 @@ async function viewLeaks(m, args) {
   body.innerHTML = '';
   if (!RD) body.append(h('<div class="card empty">The measured charts (rangedata.json) are not in this data import. Re-import the latest PokerMasterclassCoach_DATA.zip in Settings to grade preflop decisions.</div>'));
   if (!LH.length && tab !== 'import') { lfEmpty(body); return; }
-  ({ overview: lfOverview, score: lfScore, ranges: lfRanges, post: lfPost, top: lfTop, hands: lfHands, import: lfImportView })[tab](body);
+  ({ overview: lfOverview, fix: lfFixTab, score: lfScore, ranges: lfRanges, post: lfPost, top: lfTop, hands: lfHands, import: lfImportView })[tab](body);
 }
 function lfEmpty(m) {
   m.append(h(`<div class="card welcome"><h2>Find your leaks in your own hands</h2>
@@ -887,6 +889,7 @@ function lfOverview(m) {
     <div><b style="color:#B85C50">${lfFmtP(lfPct(g.loose, tot))}</b><span>too loose</span></div></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0">Graded = spots that exist in your charts (first in, vs open, vs 3-bet, vs limp, after your limp, vs jam / all-in). Squeezes, cold calls after a call and multi-limp pots are never graded. A play is <b>good</b> if the chart uses it at least 15% with that hand (or it is the most frequent action).</p></div>`);
   m.append(k);
+  lfPlanCard(m, hs);
   lfScoreCard(m);
   // preflop vs charts
   const t = h(`<div class="card" style="margin-top:12px"><h2>Preflop: you vs the charts</h2><table class="hist lft"><thead><tr><th>Stat</th><th>You</th><th>Charts</th><th>Spots</th></tr></thead><tbody></tbody></table>
@@ -971,7 +974,8 @@ function lfPost(m) {
 function lfTop(m) {
   lfFilters(m); const hs = lfFilter();
   const L = lfLeaks(hs).slice(0, 5);
-  const intro = h(`<div class="card" style="margin-top:12px"><h2>Top 5 leaks</h2><p class="muted" style="font-size:13px;margin:0">Ranked by how many decisions they cost (preflop: missing chart frequency added up; postflop: distance from the course number × spots). Minimum 15 graded decisions for a preflop spot and the minimum shown for each postflop check.</p></div>`);
+  const intro = h(`<div class="card" style="margin-top:12px"><h2>Top 5 leaks</h2><p class="muted" style="font-size:13px;margin:0">Ranked by how many decisions they cost (preflop: missing chart frequency added up; postflop: distance from the course number × spots). Minimum 15 graded decisions for a preflop spot and the minimum shown for each postflop check.</p>
+    <p style="font-size:13px;margin:8px 0 0">The full list ordered by what each leak <b>costs</b>, with a study plan: <a href="#/leaks/fix">Fix leaks &amp; Study →</a></p></div>`);
   m.append(intro);
   if (!L.length) { m.append(h('<div class="card empty" style="margin-top:12px">No leak passes the minimum sample with this filter. Import more hands or widen the dates.</div>')); return; }
   const months = lfBuckets(LH.filter(H => (LFS.icm === 'incl' || (LFS.icm === 'only') === lfIsICM(H)) && (LFS.room === 'all' || H.room === LFS.room))).slice(-12);
@@ -1013,7 +1017,7 @@ function lfSpotsFor(codes) {
 }
 function lfPractice(pos, g) {
   const sitKey = { rfi: 'rfi', vsrfi: 'vsrfi', vs3bet: 'vs3bet', jam: 'jam', vslimp: 'limp', limp: 'limp' }[g] || 'rfi';
-  TR.mode = 'live'; TR.pos = [pos]; TR.sit = [sitKey]; TR.stack = []; store.set('tr', TR);
+  TR.mode = 'live'; TR.pos = [pos]; TR.sit = [sitKey]; TR.stack = []; TR.vs = []; store.set('tr', TR);
   ses = { mode: 'live', n: TR.n || 20, i: 0, ok: 0, bad: 0, mid: 0, wrong: [] }; go('#/trainer/run');
 }
 function lfHands(m) {
@@ -1064,7 +1068,9 @@ function lfImportView(m) {
     try {
       const t = await lfImportFiles(files, s => msg.textContent = s);
       msg.innerHTML = `<b>Done.</b> ${t.files} file(s) · ${t.parsed} hands read · <b>${t.added} new</b>${t.sums ? ` · ${t.sums} tournament summaries skipped` : ''} · ${t.dup} already imported${t.nohero ? ' · ' + t.nohero + ' without your cards (observed)' : ''}${t.notholdem ? ' · ' + t.notholdem + ' not Hold\'em' : ''}${t.errors ? ' · ' + t.errors + ' could not be read' : ''}<br>${Object.entries(t.rooms).map(([k, v]) => esc(k) + ': ' + v).join(' · ')}`;
-      inp.value = ''; const here = location.hash; setTimeout(() => { if (location.hash === here) go('#/leaks/overview'); }, 2200);
+      msg.append(h(`<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><a class="btn" href="#/leaks/fix">Fix leaks &amp; Study →</a><a class="btn ghost" href="#/leaks/overview">Overview</a></div>`));
+      inp.value = '';
+      if (t.added) { LF_PLAN_NEWS = lfPlanSync(); if (LF_PLAN_NEWS.length) msg.append(h(`<p style="margin:8px 0 0"><b>${LF_PLAN_NEWS.filter(z => z[1] === 'fixed').length} leak(s) confirmed fixed</b>${LF_PLAN_NEWS.some(z => z[1] === 'back') ? ' · some came back' : ''} — see Fix leaks &amp; Study.</p>`)); }
     } catch (e) { msg.textContent = 'Import failed: ' + e.message; }
   };
   if (LH.length) {
@@ -1123,6 +1129,7 @@ async function lfClean() {   // remove everything derived from hands that no lon
   const tours = new Set(LH.map(H => H.tour).filter(Boolean));
   Object.keys(LFICM).forEach(t => { if (!tours.has(t)) delete LFICM[t]; }); store.set('lficm', LFICM);
   LFSEL.clear(); LF_SC_CACHE = null; LF_HIDX = null;
+  if (!LH.length) { Object.keys(LFPLAN).forEach(k => delete LFPLAN[k]); saveLFPLAN(); store.set('lffixo', {}); }   // v1.19: no hands = no study plan
   const dates = new Set(LH.map(H => H.date.slice(0, 7)));
   if (LFS.y && !LH.some(H => H.date.startsWith(LFS.y))) { LFS.y = null; LFS.m = null; LFS.w = null; LFS.d = null; }
   if (LFS.m && !dates.has(LFS.y + '-' + String(LFS.m).padStart(2, '0'))) { LFS.m = null; LFS.w = null; LFS.d = null; }
@@ -1263,4 +1270,267 @@ function lfScore(m) {
     br.append(t3);
   }
   br.append(h(`<p class="muted" style="font-size:12px;margin:8px 0 0">Leaks are taken from all your hands <i>before</i> this month, so the score rewards fixing what was already wrong. See the details in <a href="#/leaks/top">Top 5 leaks</a>.</p>`));
+}
+
+// =====================================================================================
+// 10. FIX LEAKS & STUDY  (v1.19.0, COLA 29)  #/leaks/fix
+//     The whole list of leaks ordered by IMPACT = how often you make the mistake x what one mistake costs (bb).
+//     Preflop vs open / vs 3-bet: cost = EV(chart action) - EV(your action) from why.json (simplified model -> 'approx.';
+//       when the model disagrees with the chart (check X) the chart frequency you missed is used instead).
+//     Other preflop spots: chart frequency missed x bb in play in the spot x LF_KPOT.
+//     Postflop checks: distance from the course number x spots x average pot x LF_KPOT ('estimated').
+//     LF_KPOT = 0.18: median of (EV loss / (frequency missed x pot)) over the 109k errors of why.json where the model
+//       agrees with the chart -> the same scale for every kind of leak. Good for ORDERING, never exact money.
+//     Statuses (store 'lfplan'): To fix -> Studying -> Practising -> Fixed (only when hands played AFTER you started
+//       confirm it) -> Back (it came back after Fixed).
+// =====================================================================================
+const LF_KPOT = 0.18, LF_PLAN_MIN = 15, LF_PLAN_RATE = 6, LF_FOCUS_MAX = 3;
+const LF_BANDN = { s: '≤15bb', m: '16-30bb', l: '31-60bb', xl: '60bb+' };
+const lfBand = (eff) => eff <= 15 ? 's' : eff <= 30 ? 'm' : eff <= 60 ? 'l' : 'xl';
+const lfInBand = (b, eff) => lfBand(eff) === b;
+const LFPLAN = store.get('lfplan', {});        // leak id -> { st, title, base, baseDate, at, fix, back, log[] }
+const saveLFPLAN = () => store.set('lfplan', LFPLAN);
+let LF_PLAN_NEWS = null;                      // what the last sync changed (shown once as a banner)
+const LF_STN = { todo: 'To fix', study: 'Studying', practice: 'Practising', fixed: 'Fixed', back: 'Back' };
+const lfSt = (id) => (LFPLAN[id] && LFPLAN[id].st) || 'todo';
+const lfActive = (id) => ['study', 'practice'].includes(lfSt(id));
+// bb in play before you act (pot), for the spots without why.json
+function lfSpotPot(D) {
+  const S = typeof WHY !== 'undefined' && WHY && D.file && WHY[D.file]; if (S && S.pot) return S.pot;
+  const e = D.eff || 20;
+  return ({ rfi: 2.5, vslimp: 3.5, 'limp-vsraise': 7, vsrfi: 4.7, vs3bet: Math.min(e, 9.2) + 2.5, vsopenjam: e + 2.5, vsallin: e + 4.7, 'limp-vsallin': e + 3.5 })[D.spot] || 4;
+}
+function lfEvOf(x, a) { return a === 'fold' ? 0 : (a === 'call' || a === 'check') ? x[1] : a === 'raise' ? x[2] : a === 'allin' ? x[3] : null; }
+// cost of ONE preflop error in bb: { c, src: 'ev' | 'freq' }
+function lfDecCost(D) {
+  const S = typeof WHY !== 'undefined' && WHY && D.file && WHY[D.file], x = S && S.h && S.h[D.hand];
+  if (x && x[9] !== 'X') { const b = lfEvOf(x, D.best), t = lfEvOf(x, D.act); if (b != null && t != null) return { c: Math.max(0, b - t), src: 'ev' }; }
+  return { c: Math.max(0, (D.bestF - D.f) / 100) * lfSpotPot(D) * LF_KPOT, src: 'freq' };
+}
+function lfActName(a, g) {
+  if (a === 'allin') return 'jam';
+  if (a === 'raise') return ({ rfi: 'open', vsrfi: '3-bet', vs3bet: '4-bet', vslimp: 'raise', limp: 'raise' })[g] || 'raise';
+  if (a === 'call') return g === 'rfi' ? 'limp' : 'call';
+  return a;
+}
+// group decisions by situation + position + stack band; returns Map key -> [[H, D], ...] (all graded decisions)
+function lfPreGroups(hands) {
+  const G = new Map();
+  lfDecs(hands).forEach(([H, D]) => { const k = `${LF_SITG[D.spot]}|${H.A.pos}|${lfBand(D.eff)}`; if (!G.has(k)) G.set(k, []); G.get(k).push([H, D]); });
+  return G;
+}
+// error rate (%) of one leak (by id) in a set of hands; null when the sample is too small
+function lfLeakRate(id, hands) {
+  const p = id.split('|');
+  if (p[0] === 'pre') {
+    const [, g, pos, band, dir] = p;
+    const xs = lfDecs(hands).filter(([H, D]) => LF_SITG[D.spot] === g && H.A.pos === pos && lfInBand(band, D.eff));
+    if (xs.length < LF_PLAN_MIN) return { n: xs.length, v: null };
+    return { n: xs.length, v: 100 * xs.filter(([, D]) => D.grade === dir).length / xs.length };
+  }
+  const C = LF_CHECKS.find(c => (c.id || c.k) === p[1]); if (!C) return { n: 0, v: null };
+  const r = lfCheckEval(C, lfEvs(hands));
+  return { n: r.n, v: r.enough ? r.v : null, dev: r.dev, lo: r.lo, hi: r.hi };
+}
+// is the leak gone in this sample? (same threshold that makes it a leak)
+function lfLeakGone(id, R) {
+  if (R.v == null) return null;
+  if (id.startsWith('pre|')) return R.v < LF_PLAN_RATE;
+  const dir = id.split('|')[2]; return dir === 'often' ? R.dev <= 0 : R.dev >= 0;
+}
+function lfPlan(hands) {
+  const out = [], nh = Math.max(1, hands.length);
+  for (const [k, xs] of lfPreGroups(hands)) {
+    if (xs.length < LF_PLAN_MIN) continue;
+    const [g, pos, band] = k.split('|');
+    ['loose', 'tight'].forEach(dir => {
+      const err = xs.filter(([, D]) => D.grade === dir); const rate = 100 * err.length / xs.length;
+      if (err.length < 3 || rate < LF_PLAN_RATE) return;
+      let cost = 0, nev = 0; const what = {}, vs = {}, hands169 = {};
+      const ex = err.map(([H, D]) => { const c = lfDecCost(D); cost += c.c; if (c.src === 'ev') nev++;
+        const w = `${D.act}>${D.best}`; what[w] = (what[w] || 0) + 1; if (D.vs) vs[D.vs] = (vs[D.vs] || 0) + 1; hands169[D.hand] = (hands169[D.hand] || 0) + 1;
+        return [H, D, c.c]; }).sort((a, b) => b[2] - a[2]);
+      const eff = xs.reduce((s, [, D]) => s + D.eff, 0) / xs.length;
+      const id = `pre|${g}|${pos}|${band}|${dir}`;
+      out.push({ id, kind: 'pre', g, pos, band, dir, n: xs.length, e: err.length, rate, cost, per100: 100 * cost / nh, ev: nev / err.length,
+        what: Object.entries(what).sort((a, b) => b[1] - a[1]), vs: Object.entries(vs).sort((a, b) => b[1] - a[1]), hands: Object.entries(hands169).sort((a, b) => b[1] - a[1]),
+        ex, codes: lfPreCodes(ex[0][1].spot, pos, eff, dir),
+        title: `${POS_LABEL[pos] || pos} · ${LF_SITN[g]} · ${LF_BANDN[band]}: ${dir === 'loose' ? 'too loose' : 'too tight'}` });
+    });
+  }
+  const evs = lfEvs(hands);
+  LF_CHECKS.forEach(C => {
+    if (C.info) return;
+    const r = lfCheckEval(C, evs); if (!r.enough || !r.dev) return;
+    const pots = r.xs.map(e => e.pot).filter(v => v > 0), pot = pots.length ? pots.reduce((a, b) => a + b, 0) / pots.length : 6;
+    const wrong = Math.abs(r.dev) / 100 * r.n, cost = wrong * pot * LF_KPOT, dir = r.dev > 0 ? 'often' : 'rarely';
+    const ex = r.xs.filter(e => C.mdf || (r.dev > 0 ? e.ok : !e.ok)).slice(-3).reverse().map(e => [e.H, null, null]);
+    out.push({ id: `post|${C.id || C.k}|${dir}`, kind: 'post', C, r, dir, n: r.n, e: Math.round(wrong), rate: r.v, pot, cost, per100: 100 * cost / nh, ex, codes: C.codes,
+      title: C.title + (r.dev > 0 ? ': too often' : ': too rarely') });
+  });
+  return out.sort((a, b) => b.cost - a.cost);
+}
+// automatic statuses: Fixed only when hands played after you started working on the leak confirm it; Back if it returns
+function lfPlanSync() {
+  if (!LH || !LH.length) return [];
+  const base = lfScoreBase(), news = [];
+  Object.entries(LFPLAN).forEach(([id, P]) => {
+    if (P.st === 'study' || P.st === 'practice') {
+      const after = base.filter(H => H.ts > (P.base || 0)); if (!after.length) return;
+      const R = lfLeakRate(id, after), gone = lfLeakGone(id, R);
+      P.check = { n: R.n, v: R.v == null ? null : Math.round(R.v), from: after[0].date, to: after[after.length - 1].date };
+      if (gone) { P.st = 'fixed'; P.fix = Object.assign({ ts: base[base.length - 1].ts }, P.check); P.at = Date.now(); (P.log ||= []).push(['fixed', Date.now()]); news.push([id, 'fixed']); }
+    } else if (P.st === 'fixed') {
+      const after = base.filter(H => H.ts > ((P.fix && P.fix.ts) || 0)); if (!after.length) return;
+      const R = lfLeakRate(id, after), gone = lfLeakGone(id, R);
+      if (gone === false) { P.st = 'back'; P.back = { n: R.n, v: Math.round(R.v), from: after[0].date, to: after[after.length - 1].date }; P.at = Date.now(); (P.log ||= []).push(['back', Date.now()]); news.push([id, 'back']); }
+    }
+  });
+  if (news.length) saveLFPLAN();
+  return news;
+}
+function lfSetSt(x, st) {
+  const P = LFPLAN[x.id] || (LFPLAN[x.id] = { st: 'todo', log: [] });
+  if ((st === 'study' || st === 'practice') && !lfActive(x.id)) {
+    const act = Object.keys(LFPLAN).filter(k => lfActive(k)).length;
+    if (act >= LF_FOCUS_MAX && !confirm(`You already work on ${act} leaks. The plan works best with ${LF_FOCUS_MAX} at a time. Add this one anyway?`)) return false;
+    const last = (LH || []).length ? LH[LH.length - 1] : null;   // only hands played AFTER this point can confirm the fix
+    P.base = last ? last.ts : Date.now(); P.baseDate = last ? last.date : new Date().toISOString().slice(0, 10); delete P.check;
+  }
+  if (st === 'todo') { delete P.base; delete P.baseDate; delete P.check; }
+  P.st = st; P.title = x.title; P.at = Date.now(); (P.log ||= []).push([st, Date.now()]);
+  saveLFPLAN(); return true;
+}
+const lfBb = (v) => v >= 100 ? Math.round(v) : v >= 10 ? Math.round(v) : (Math.round(v * 10) / 10).toFixed(1);
+function lfWhat(x) {   // plain sentence: what you do vs the chart / the course
+  if (x.kind === 'post') { const r = x.r;
+    return `You: <b>${Math.round(r.v)}%</b> over ${r.n} spots · course: <b>${r.lo ? Math.round(r.lo) + '–' : '≤'}${Math.round(r.hi)}%</b>${x.C.mdf ? ' (from the bet sizes you faced)' : ''}. ${esc(x.C.say)}`; }
+  const parts = x.what.slice(0, 3).map(([w, c]) => { const [a, b] = w.split('>'); return `<b>${lfActName(a, x.g)}</b> where the chart <b>${lfActName(b, x.g)}s</b> ×${c}`; });
+  return `${parts.join(' · ')}.`;
+}
+function lfFixTab(m) {
+  lfFilters(m);
+  const hs = lfFilter(); if (!hs.length) return;
+  const news = lfPlanSync();
+  if (LF_PLAN_NEWS && LF_PLAN_NEWS.length) news.push(...LF_PLAN_NEWS); LF_PLAN_NEWS = null;
+  const L = lfPlan(hs), byId = {}; L.forEach(x => byId[x.id] = x);
+  // banner after an import / a confirmation
+  if (news.length) {
+    const t = news.map(([id, w]) => `<li>${w === 'fixed' ? '✅ <b>Fixed</b>' : '↩︎ <b>Back</b>'}: ${esc((LFPLAN[id] && LFPLAN[id].title) || id)}${w === 'fixed' && LFPLAN[id].fix ? ` <span class="muted">(${LFPLAN[id].fix.n} new spots, ${LFPLAN[id].fix.v}%${id.startsWith('pre|') ? ' errors' : ''})</span>` : ''}</li>`).join('');
+    m.append(h(`<div class="card lfnews" style="margin-top:12px"><b>Your new hands updated the plan</b><ul>${t}</ul></div>`));
+  }
+  const active = L.filter(x => lfActive(x.id)), fixedIds = Object.keys(LFPLAN).filter(id => LFPLAN[id].st === 'fixed');
+  const open = L.filter(x => lfSt(x.id) !== 'fixed');
+  const totCost = open.reduce((s, x) => s + x.cost, 0);
+  // headline + progress
+  const nAll = open.length + fixedIds.length;
+  const hd = h(`<div class="card" style="margin-top:12px"><h2 style="margin-bottom:4px">Fix leaks &amp; Study</h2>
+    <p class="muted" style="font-size:13px;margin:0">Every leak in these ${hs.length} hands, the most expensive first (cost = times you make the mistake × what one mistake costs). Work on 1–3 at a time: study the lesson, drill the spot, then play. A leak turns <b>Fixed</b> only when hands you import later show it is gone.</p>
+    <div class="lfplanbar"><i class="pf" style="width:${nAll ? 100 * fixedIds.length / nAll : 0}%"></i><i class="pa" style="width:${nAll ? 100 * active.length / nAll : 0}%"></i></div>
+    <div class="stats"><span class="stat"><b>${open.length}</b> leaks to fix</span><span class="stat"><b>${active.length}</b> in focus</span><span class="stat"><b>${fixedIds.length}</b> fixed</span><span class="stat">They cost about <b>${lfBb(totCost)} bb</b> here (≈ ${lfBb(100 * totCost / hs.length)} bb / 100 hands)</span></div></div>`);
+  m.append(hd);
+  if (!L.length && !fixedIds.length) { m.append(h('<div class="card empty" style="margin-top:12px">No leak passes the minimum sample with this filter (15 decisions in a spot, or the minimum of each postflop check). Import more hands or widen the dates.</div>')); return; }
+  // focus
+  const fc = h('<div class="card lffocus" style="margin-top:12px"><h2>Your focus now</h2></div>'); m.append(fc);
+  if (active.length) fc.append(h(`<p class="muted" style="font-size:13px;margin:0">${active.map(x => `<b>#${L.indexOf(x) + 1}</b> ${esc(x.title)} <span class="lfstc s${lfSt(x.id)}">${LF_STN[lfSt(x.id)]}</span>`).join('<br>')}</p>`));
+  else {
+    const sug = open.filter(x => lfSt(x.id) !== 'fixed').slice(0, LF_FOCUS_MAX);
+    fc.append(h(`<p style="margin:0 0 8px">Start with the ${sug.length} leak${sug.length > 1 ? 's' : ''} that cost${sug.length > 1 ? '' : 's'} the most:</p><ol class="lfsug">${sug.map(x => `<li>${esc(x.title)} <span class="muted">· ≈ ${lfBb(x.cost)} bb</span></li>`).join('')}</ol>`));
+    const b = h(`<button class="btn">Start studying ${sug.length > 1 ? 'these ' + sug.length : 'it'}</button>`);
+    b.onclick = () => { for (const x of sug) if (!lfActive(x.id) && !lfSetSt(x, 'study')) break; rerender(); };
+    fc.append(b);
+  }
+  // the ordered list
+  const lc = h(`<div style="margin-top:12px"></div>`); m.append(lc);
+  open.forEach((x, i) => lc.append(lfFixCard(x, i + 1, hs)));
+  // fixed
+  if (fixedIds.length) {
+    const fx = h('<div class="card" style="margin-top:12px"><h2>Fixed ✅</h2></div>'); m.append(fx);
+    fixedIds.forEach(id => { const P = LFPLAN[id], x = byId[id];
+      const r = h(`<div class="lfrow"><span class="lfstc sfixed">Fixed</span><div style="flex:1">${esc(P.title || id)}<div class="muted" style="font-size:12px">${P.fix ? `confirmed by ${P.fix.n} new spots (${P.fix.from} → ${P.fix.to}): ${P.fix.v}%${id.startsWith('pre|') ? ' errors' : ''}` : ''}${x ? ' · the old mistakes are still in these dates' : ''}</div></div><button class="mini">Reopen</button></div>`);
+      $('button', r).onclick = () => { lfSetSt(x || { id, title: P.title }, 'todo'); rerender(); };
+      fx.append(r); });
+  }
+  m.append(h(`<p class="muted" style="font-size:12px;margin-top:12px">Costs are estimates in big blinds, good for putting the leaks in order — not exact money. Preflop vs open / vs 3-bet uses the EV of the quick model of the <i>Why?</i> panel ("approx."); other preflop spots and postflop use the chart frequency or the course number you miss × the pot × ${LF_KPOT} (the average share of the pot a preflop mistake loses in that model) ("estimated"). For the exact EV of one hand, use the GTO Wizard Analyzer.</p>`));
+}
+function lfFixCard(x, num, hs) {
+  const st = lfSt(x.id), P = LFPLAN[x.id] || {};
+  const openC = lfActive(x.id) || st === 'back' || (store.get('lffixo', {})[x.id]);
+  const el = h(`<div class="card lfleak lffix${openC ? ' open' : ''}" style="margin-top:10px" id="lf-${num}"><div class="lfnum">${num}</div>
+    <div class="lffh"><div style="flex:1;min-width:0"><h3 style="margin:0">${esc(x.title)}</h3>
+    <div class="muted" style="font-size:13px">${x.kind === 'pre' ? `${x.e} of ${x.n} decisions (${Math.round(x.rate)}%)` : `${Math.round(Math.abs(x.r.dev))} points off over ${x.n} spots`} · <b class="lfcost">≈ ${lfBb(x.cost)} bb</b> <span class="lfsrc">${x.kind === 'pre' && x.ev >= 0.5 ? 'approx.' : 'estimated'}</span> · ${lfBb(x.per100)} bb / 100 hands</div></div>
+    <span class="lfstc s${st}">${LF_STN[st]}</span><button class="mini lftog">${openC ? 'Hide' : 'Open'}</button></div>
+    <div class="lfbody"></div></div>`);
+  const tog = () => { el.classList.toggle('open'); $('.lftog', el).textContent = el.classList.contains('open') ? 'Hide' : 'Open';
+    const o = store.get('lffixo', {}); if (el.classList.contains('open')) o[x.id] = 1; else delete o[x.id]; store.set('lffixo', o); fill(); };
+  $('.lffh', el).onclick = (ev) => { if (ev.target.closest('.lfstc')) return; tog(); };
+  let filled = false;
+  const fill = () => { if (filled || !el.classList.contains('open')) return; filled = true; lfFixBody($('.lfbody', el), x, st, P, hs); };
+  fill();
+  return el;
+}
+function lfFixBody(b, x, st, P, hs) {
+  if (st === 'back' && P.back) b.append(h(`<p class="lfwarn">↩︎ It came back: ${P.back.v}%${x.kind === 'pre' ? ' errors' : ''} in ${P.back.n} spots played ${P.back.from} → ${P.back.to}.</p>`));
+  if (lfActive(x.id)) b.append(h(`<p class="muted" style="font-size:12px;margin:6px 0">Working on it since your hands of ${esc(P.baseDate || '–')}. ${P.check && P.check.n ? `Hands after that: ${P.check.n} spots, ${P.check.v == null ? 'not enough yet' : P.check.v + '%' + (x.kind === 'pre' ? ' errors' : '')} (needs ${x.kind === 'pre' ? `${LF_PLAN_MIN}+ decisions under ${LF_PLAN_RATE}%` : `${x.C.min}+ spots on target`}).` : `It turns Fixed when the hands you import next show it is gone (${x.kind === 'pre' ? `${LF_PLAN_MIN}+ decisions in this spot under ${LF_PLAN_RATE}% errors` : `${x.C.min}+ spots on the course number`}).`}</p>`));
+  b.append(h(`<p style="margin:8px 0"><b>What you do:</b> ${lfWhat(x)}</p>`));
+  if (x.kind === 'pre') {
+    const vs = x.vs.length ? `<div class="muted" style="font-size:12px">Against: ${x.vs.slice(0, 5).map(([v, c]) => `${v.split('-').map(p => POS_LABEL[p] || p).join('+')} ${c}`).join(' · ')}</div>` : '';
+    b.append(h(`<div class="muted" style="font-size:12px">Hands you miss most: ${x.hands.slice(0, 10).map(([hd, c]) => `${hd}${c > 1 ? ' ×' + c : ''}`).join(', ')}</div>${vs}`));
+    const ex = h('<div class="lfex"><b>Costliest examples</b></div>');
+    x.ex.slice(0, 3).forEach(([H, D, c]) => { const r = h(`<div class="lfrow"><span class="lfg" style="background:${LFCOL[D.grade]}"></span><div style="flex:1">${esc(D.hand)} · ${esc(spotName(D))} · ${D.eff}bb — you <b>${esc(lfYou(D))}</b>; chart ${D.acts.map((a, j) => `${a} ${D.freqs[j]}%`).join(' / ')} <span class="muted">(≈ −${lfBb(c)} bb)</span></div><button class="mini">Hand</button></div>`);
+      $('button', r).onclick = () => lfOpenHand(H); ex.append(r); });
+    b.append(ex);
+  } else if (x.ex.length) {
+    const ex = h('<div class="lfex"><b>Examples</b></div>');
+    x.ex.forEach(([H]) => { const rr = h(`<div class="lfrow"><div style="flex:1">${H.date} · ${esc(POS_LABEL[H.A.pos] || '')} · ${esc(lfCardsTxt(H.cards))} · board ${esc(lfCardsTxt(H.board))}</div><button class="mini">Hand</button></div>`); $('button', rr).onclick = () => lfOpenHand(H); ex.append(rr); });
+    b.append(ex);
+  }
+  // STUDY
+  b.append(h('<p style="margin:12px 0 4px"><b>Study</b></p>'));
+  const lc = {}; x.codes.forEach(c => ((RULE[c] && RULE[c].fichas) || []).forEach(id => lc[id] = (lc[id] || 0) + 1));
+  const les = Object.keys(lc).filter(id => FBY[id]).sort((p, q) => lc[q] - lc[p]).slice(0, 2);
+  const acts = h('<div class="row" style="flex-wrap:wrap;gap:8px"></div>'); b.append(acts);
+  les.forEach(id => acts.append(h(`<a class="btn ghost small" href="#/ficha/${encodeURIComponent(id)}">Lesson: ${esc(lfShort(FBY[id].title))}</a>`)));
+  b.append(rulesBox(x.codes.filter(c => RULE[c])));
+  if (x.kind === 'pre' && typeof whyPanel === 'function') {
+    const z = x.ex.find(([, D]) => WHY && WHY[D.file]);
+    if (z) { const e = RINDEX.find(r => r.file === z[1].file) || RDF[z[1].file], k = RD.hands.indexOf(z[1].hand);
+      const wp = e && k >= 0 ? whyPanel(e, k, { lb: true }) : null;
+      if (wp) { const w = h(`<div class="lfwhy"><p class="muted" style="font-size:12px;margin:10px 0 0">Why? — your costliest example (${esc(z[1].hand)}, ${esc(spotName(z[1]))}, chart ${e.stack}bb). Tap other hands in the table.</p></div>`); w.append(wp); b.append(w); } }
+  }
+  // PRACTISE + STATUS
+  const pr = h('<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px"></div>'); b.append(pr);
+  if (x.kind === 'pre') { const d = h('<button class="btn">Drill this leak</button>'); d.onclick = () => { if (st === 'todo' || st === 'back') lfSetSt(x, 'practice'); else if (st === 'study') lfSetSt(x, 'practice'); lfDrill(x); }; pr.append(d); }
+  const sp = lfSpotsFor(x.codes);
+  if (sp.length) { const sb = h(`<button class="btn ghost">Practise ${sp.length} S.T.A.C.K. spot${sp.length > 1 ? 's' : ''}</button>`);
+    sb.onclick = () => { drill = { list: shuffle(sp.slice()).slice(0, 10), i: 0, ok: 0, letters: 0 }; go('#/stack/drill'); }; pr.append(sb); }
+  const sr = h('<div class="row lfstrow" style="flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center"><span class="muted" style="font-size:12px">Status:</span></div>'); b.append(sr);
+  [['todo', 'To fix'], ['study', 'Studying'], ['practice', 'Practising']].forEach(([k, l]) => {
+    const on = st === k || (k === 'todo' && st === 'back');
+    const c = h(`<button class="chip small${on ? ' on' : ''}">${l}</button>`); c.onclick = () => { if (on) return; if (lfSetSt(x, k)) rerender(); }; sr.append(c); });
+  sr.append(h(`<span class="muted" style="font-size:12px">· Fixed is set by your next imported hands</span>`));
+  // tracking by month (whole history with the same room / format / ICM / bounty filters)
+  const months = lfBuckets(lfScoreBase()).slice(-12);
+  const pts = months.map(([l, xs]) => { const R = lfLeakRate(x.id, xs); return { l, v: R.v == null ? null : Math.round(R.v) }; });
+  b.append(h(`<div style="margin-top:12px"><b style="font-size:13px">Tracking (${x.kind === 'pre' ? 'error % in this spot' : 'your %'} by month)</b><div>${lfSpark(pts)}</div></div>`));
+}
+// Live trainer on exactly this spot: position + situation + chart stacks of the band + the villains you met; the hands you miss come up more often
+function lfDrill(x) {
+  const sitKey = { rfi: 'rfi', vsrfi: 'vsrfi', vs3bet: 'vs3bet', jam: 'jam', vslimp: 'limp', limp: 'limp' }[x.g] || 'rfi';
+  const ok = (e) => e.pos === x.pos && sitOf(e.type) === sitKey && RDF[e.file];
+  let st = [...new Set(RINDEX.filter(e => ok(e) && lfInBand(x.band, e.stack)).map(e => e.stack))];
+  if (!st.length) st = [];
+  const vs = x.vs.map(([v]) => v).filter(v => RINDEX.some(e => ok(e) && e.vs === v && (!st.length || st.includes(e.stack))));
+  TR.mode = 'live'; TR.pos = [x.pos]; TR.sit = [sitKey]; TR.stack = st; TR.vs = vs; store.set('tr', TR);
+  ses = { mode: 'live', n: TR.n || 20, i: 0, ok: 0, bad: 0, mid: 0, wrong: [], focus: x.hands.map(([hd]) => hd), leak: x.title };
+  go('#/trainer/run');
+}
+
+function lfPlanCard(m, hs) {   // small card for the Overview tab
+  const L = lfPlan(hs).filter(x => lfSt(x.id) !== 'fixed'); if (!L.length) return;
+  const act = L.filter(x => lfActive(x.id));
+  const c = h(`<div class="card lfsccard" style="margin-top:12px"><div class="row" style="gap:14px;align-items:center;flex-wrap:wrap"><div class="lfnum0">1</div>
+    <div style="flex:1;min-width:180px"><b>Most expensive leak: ${esc(L[0].title)}</b><div class="muted" style="font-size:13px">≈ ${lfBb(L[0].cost)} bb in these hands · ${L.length} leaks in the plan${act.length ? ` · ${act.length} in focus` : ''}</div></div>
+    <a class="btn small" href="#/leaks/fix">Fix leaks &amp; Study →</a></div></div>`);
+  m.append(c);
 }

@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.17.2';
+const VERSION = '1.19.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -80,7 +80,9 @@ let RINDEX = [];           // rangos
 let BY = {};               // BY[pos][stack] = [entries]
 let RD = null;             // rangedata.json (v1.8): measured frequencies per hand
 let RDF = {};
-let PJ = null, GLOSS = {}, KEYX = {}, CAPS = {};   // v1.13: path.json, glossary.json, keys.json, captions.json              // file -> measured range
+let PJ = null, GLOSS = {}, KEYX = {}, CAPS = {};
+let WHY = null, WHYT = null;   // v1.18: why.json, why_texts.json (Trainer 'Why?' panel)
+   // v1.13: path.json, glossary.json, keys.json, captions.json              // file -> measured range
 const ready = () => !!(PR && FICHAS.length);
 
 function loadData(d) {
@@ -94,7 +96,7 @@ function loadData(d) {
   RULE = {}; MASTER = {};
   (PR.masters || []).forEach(m => { MASTER[m.code] = m; m.rules.forEach(r => { r.master = m.code; RULE[r.code] = r; }); });
   buildRanges(d.ranges || []);
-  PJ = d.path || null; GLOSS = d.glossary || {}; KEYX = d.keys || {}; CAPS = d.captions || {}; PATH = null; GLRE = null;
+  PJ = d.path || null; GLOSS = d.glossary || {}; KEYX = d.keys || {}; CAPS = d.captions || {}; WHY = d.why || null; WHYT = d.why_texts || null; PATH = null; GLRE = null;
   RD = d.rangedata || null; RDF = {}; if (RD && RD.ranges) RD.ranges.forEach(r => RDF[r.file] = r);
 }
 function buildRanges(list) {
@@ -176,11 +178,11 @@ async function importZip(file, onProgress) {
   const rdf = zip.file(prefix + 'rangedata.json');
   const rangedata = rdf ? JSON.parse(await rdf.async('string')) : null;
   const opt = async (n) => { const z = zip.file(prefix + n); return z ? JSON.parse(await z.async('string')) : null; };
-  const path = await opt('path.json'), glossary = await opt('glossary.json'), keys = await opt('keys.json'), captions = await opt('captions.json');
+  const path = await opt('path.json'), glossary = await opt('glossary.json'), keys = await opt('keys.json'), captions = await opt('captions.json'), why = await opt('why.json'), why_texts = await opt('why_texts.json');
   onProgress(0.03, 'Reading lessons…');
   const fichas = {};
   for (const f of index) { const z = zip.file(prefix + f.file); if (z) fichas[f.file] = await z.async('string'); }
-  await setMeta('data', { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, ranges: [] });
+  await setMeta('data', { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, why, why_texts, ranges: [] });
   // imágenes de rangos
   await idb('img', 'readwrite', s => { const r = s.openCursor(); r.onsuccess = () => { const c = r.result; if (c) { if (!String(c.key).startsWith('media/')) c.delete(); c.continue(); } }; return null; });
   const ok = [];
@@ -195,7 +197,7 @@ async function importZip(file, onProgress) {
     await idb('img', 'readwrite', s => { chunk.forEach((e, j) => { if (blobs[j]) { s.put(blobs[j], e.file); ok.push(e); } }); });
     onProgress(0.05 + 0.95 * Math.min(1, (i + BATCH) / ranges.length), `Saving ranges… ${Math.min(ranges.length, i + BATCH)}/${ranges.length}`);
   }
-  const data = { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, ranges: ok };
+  const data = { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, why, why_texts, ranges: ok };
   await setMeta('data', data);
   await setMeta('importedAt', new Date().toISOString());
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
@@ -326,10 +328,10 @@ function onTaps(el, single, dbl) {
   });
 }
 // ---------- lightbox ----------
-let lbZoom = 1, lbEntry = null;
+let lbZoom = 1, lbEntry = null, LBHAND = null;
 const LBMODE = { v: store.get('lbmode', 'smart') };
-function openLightbox(e) {
-  lbZoom = 1; lbEntry = e; $('#lb-title').textContent = e.title || fullLabel(e);
+function openLightbox(e, hk) {
+  lbZoom = 1; lbEntry = e; LBHAND = hk == null ? null : hk; $('#lb-title').textContent = e.title || fullLabel(e);
   $('#lightbox').classList.remove('hidden');
   paintLB();
 }
@@ -342,7 +344,18 @@ function paintLB() {
   if (isRange) {
     const rv = rangeView(e, { mode: () => LBMODE.v, avail, zoom: () => lbZoom, onDouble: () => { lbZoom = lbZoom > 1 ? 1 : 2; paintLB(); } });
     rv.classList.add('lb-rv'); sc.append(rv);
+    // v1.18.0: Why? panel under the chart (vs RFI / vs 3-bet)
+    const rr = rdOf(e), wp = rr && whyPanel(e, LBHAND, { lb: true });
+    sc.classList.toggle('haswhy', !!wp);
+    if (wp) {
+      const wrap = h('<div class="whylbwrap"><p class="lbhint">Tap a hand to see why the chart plays it that way.</p></div>');
+      const g = miniGrid(rr, -1); wrap.append(g, wp); sc.append(wrap);
+      whyGridLink(g, wp); const prev = wp.onPick; wp.onPick = (k, q) => { LBHAND = k; prev && prev(k, q); };
+      wp.show(LBHAND == null ? wp.defHand() : LBHAND);
+      wrap.addEventListener('click', ev => { const a = ev.target.closest('a[href^="#/"]'); if (a) $('#lb-close').click(); });
+    }
   } else {
+    sc.classList.remove('haswhy');
     const box = h('<div class="lb-plain"><img alt=""></div>'); const im = $('img', box); sc.append(box);
     const fit = () => { if (!im.naturalWidth) return; const r = Math.min(sc.clientWidth / im.naturalWidth, (sc.clientHeight - 8) / im.naturalHeight) * lbZoom; im.style.width = im.naturalWidth * r + 'px'; };
     im.onload = fit; setImg(im, e.file); FITTERS.add({ el: box, fn: fit });
@@ -1411,7 +1424,8 @@ const SRS = store.get('srs', {});
 let ses = null;
 function saveHist(x) { const hst = store.get('hist', []); hst.unshift({ ...x, d: new Date().toISOString() }); store.set('hist', hst.slice(0, 1000)); }
 function trPool() {
-  return RINDEX.filter(e => (!TR.pos.length || TR.pos.includes(e.pos)) && (!TR.stack.length || TR.stack.includes(e.stack)) && (!TR.sit.length || TR.sit.includes(sitOf(e.type))));
+  return RINDEX.filter(e => (!TR.pos.length || TR.pos.includes(e.pos)) && (!TR.stack.length || TR.stack.includes(e.stack)) && (!TR.sit.length || TR.sit.includes(sitOf(e.type)))
+    && (!TR.vs || !TR.vs.length || TR.vs.includes(e.vs)));   // v1.19.0: villain filter (set by 'Drill this leak')
 }
 const MODES = { live: 'Live trainer (play hands)', pick: 'Which range? (3 options)', guess: 'Which spot is it?' };
 function viewTrainer(m, args) {
@@ -1425,6 +1439,9 @@ function viewTrainer(m, args) {
   row('Position', chipRow(POS.filter(p => BY[p]), TR.pos, p => POS_LABEL[p], p => tg(TR.pos, p)));
   row('Stack', chipRow(allStacks(), TR.stack, s => s + 'bb', s => tg(TR.stack, s)));
   row('Situation', chipRow(Object.keys(SIT), TR.sit, k => SIT[k], k => tg(TR.sit, k)));
+  if (TR.vs && TR.vs.length) {   // v1.19.0: villain filter from 'Drill this leak' (tap to remove)
+    row('Against', chipRow(TR.vs.slice(), TR.vs, v => 'vs ' + String(v).split('-').map(p => POS_LABEL[p] || p).join('+') + ' ✕', v => tg(TR.vs, v)));
+  }
   if (TR.mode === 'live') {
     row('Hands', chipRow(['all', 'tricky'], LV.hands, k => k === 'all' ? 'All hands' : 'Tricky only (mixed / border)', k => { LV.hands = k; store.set('lv', LV); rerender(); }));
     row('After a best play', chipRow(['manual', 'auto'], LV.auto ? 'auto' : 'manual', k => k === 'auto' ? 'Auto next' : 'Wait for Next', k => { LV.auto = k === 'auto'; store.set('lv', LV); rerender(); }));
@@ -1451,7 +1468,7 @@ function viewTrainer(m, args) {
   if (TR.mode !== 'live' && lstMonths().length) { const rb = h('<button class="btn ghost" style="margin-top:10px">Reset progress…</button>'); rb.onclick = trainerResetModal; hc.append(rb); }
 }
 function filtLabel() {
-  const a = [...TR.pos.map(p => POS_LABEL[p]), ...TR.stack.map(s => s + 'bb'), ...TR.sit.map(s => SIT[s])];
+  const a = [...TR.pos.map(p => POS_LABEL[p]), ...TR.stack.map(s => s + 'bb'), ...TR.sit.map(s => SIT[s]), ...(TR.vs || []).map(v => 'vs ' + String(v).split('-').map(p => POS_LABEL[p] || p).join('+'))];
   return a.join(', ') || 'All';
 }
 function weightOf(e) { const s = SRS[e.file]; if (!s) return 3; return [6, 4, 2, 1, 0.5][Math.min(s.box, 4)]; }
@@ -1461,15 +1478,15 @@ function trainerRun(m) {
   if (ses.i >= ses.n || !pool.length) {
     LIVEKEY = null;
     const acc = Math.round(100 * (ses.ok + (ses.mode === 'live' ? ses.mid : 0)) / Math.max(1, ses.i));
-    saveHist({ mode: MODES[ses.mode], n: ses.i, ok: ses.ok + (ses.mode === 'live' ? ses.mid : 0), filt: filtLabel() });
+    saveHist({ mode: MODES[ses.mode], n: ses.i, ok: ses.ok + (ses.mode === 'live' ? ses.mid : 0), filt: (ses.leak ? 'Leak: ' : '') + filtLabel() });
     const c = h(`<div class="card welcome"><div class="big-num">${acc}%</div><h2>Session complete</h2>
       <p class="muted">${ses.mode === 'live' ? `${ses.ok} best · ${ses.mid} correct (mixed) · ${ses.bad} errors` : `${ses.ok} right · ${ses.bad} wrong${ses.mid ? ' · ' + ses.mid + ' so-so' : ''}`} · of ${ses.i}</p><div id="wr"></div>
-      <div class="row" style="justify-content:center;margin-top:12px"><a class="btn" href="#/trainer">Back to trainer</a></div></div>`);
+      <div class="row" style="justify-content:center;margin-top:12px;gap:8px;flex-wrap:wrap"><a class="btn" href="#/trainer">Back to trainer</a>${ses.leak ? '<a class="btn ghost" href="#/leaks/fix">Back to Fix leaks &amp; Study</a>' : ''}</div></div>`);
     m.append(c);
     if (ses.wrong.length) { const w = $('#wr', c); w.append(h('<h3>To review</h3>')); [...new Set(ses.wrong)].slice(0, 20).forEach(f => { const e = RINDEX.find(x => x.file === f); if (e) { const b = h(`<button class="chip small" style="margin:3px">${esc(fullLabel(e))}</button>`); b.onclick = () => openLightbox(e); w.append(b); } }); }
     ses = null; return;
   }
-  const head = h(`<div><div class="row" style="justify-content:space-between"><b>${MODES[ses.mode]} · ${ses.i + 1} / ${ses.n}</b>
+  const head = h(`<div>${ses.leak ? `<div class="muted" style="font-size:13px;margin-bottom:4px">Drilling your leak: <b>${esc(ses.leak)}</b></div>` : ''}<div class="row" style="justify-content:space-between"><b>${MODES[ses.mode]} · ${ses.i + 1} / ${ses.n}</b>
     <span class="score"><span>✅ ${ses.ok}</span>${ses.mode === 'flash' || ses.mode === 'live' ? `<span>🟡 ${ses.mid}</span>` : ''}<span>❌ ${ses.bad}</span></span>
     <a class="mini" href="#/trainer">Exit</a></div><div class="qprog"><div style="width:${100 * ses.i / ses.n}%"></div></div></div>`);
   m.append(head);
@@ -1714,6 +1731,11 @@ function trickySet(r) {
   });
   return t;
 }
+// v1.19.0: 'Drill this leak' -> the hands you got wrong come up more often (60% of the deals, when they reach the spot)
+function pickFocus(r, list) {
+  const ks = list.map(hd => RD.hands.indexOf(hd)).filter(k => k >= 0 && r.h[k] && r.h[k].length > 1 && r.h[k][0] > 0);
+  return ks.length ? pick(ks) : null;
+}
 function pickHand(r) {
   const tr = LV.hands === 'tricky' ? trickySet(r) : null;
   const cand = [];
@@ -1896,7 +1918,7 @@ function liveStatsCard(m) {
 function trLive(area, pool) {
   pool = pool.filter(e => rdOf(e));
   if (!pool.length) { area.append(h('<p>No measured ranges for this filter. Re-import the latest DATA zip (it contains rangedata.json).</p>')); return; }
-  const e = pick(pool), r = rdOf(e), k = pickHand(r), x = r.h[k], hand = RD.hands[k];
+  const e = pick(pool), r = rdOf(e), k = ((ses && ses.focus && Math.random() < 0.6) ? pickFocus(r, ses.focus) : null) ?? pickHand(r), x = r.h[k], hand = RD.hands[k];
   const cards = dealCards(hand), ts = tableState(e);
   area.append(h(`<div class="lhead"><b>${esc(POS_LABEL[e.pos])} · ${e.stack}bb</b> <span class="muted">· ${esc(spotLabel(e))}</span></div>`));
   area.append(h(tableHTML(e, ts, cards)));
@@ -1922,10 +1944,11 @@ function trLive(area, pool) {
     res.append(h(freqBar(r, x, e)));
     if (x[0] < 100) res.append(h(`<p class="muted" style="font-size:12px;margin:4px 0 0">Only ${x[0]}% of ${hand} combos reach this spot (the rest left earlier in the hand).</p>`));
     if (/lowres|approx/.test(r.check)) res.append(h('<p class="muted" style="font-size:12px;margin:4px 0 0">Very small range: frequencies are approximate (thin bars in the chart).</p>'));
-    const gw = h('<div class="mgwrap"><p class="muted" style="font-size:12px;margin:10px 0 4px">Whole range (height of each square = share of combos that reach this spot)</p></div>');
-    gw.append(miniGrid(r, k)); res.append(gw);
+    const wp = whyPanel(e, k); if (wp) res.append(wp);   // v1.18.0: Why? panel
+    const gw = h(`<div class="mgwrap"><p class="muted" style="font-size:12px;margin:10px 0 4px">Whole range (height of each square = share of combos that reach this spot)${wp ? ' · tap a hand for its Why?' : ''}</p></div>`);
+    const mg = miniGrid(r, k); gw.append(mg); res.append(gw); if (wp) whyGridLink(mg, wp);
     $('#lnext', nx).onclick = () => { LIVEKEY = null; nextQ(); };
-    $('#lchart', nx).onclick = () => openLightbox(e);
+    $('#lchart', nx).onclick = () => openLightbox(e, k);
     LIVEKEY = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); LIVEKEY = null; nextQ(); } };
     requestAnimationFrame(() => { const rb = nx.getBoundingClientRect(); if (rb.bottom > window.innerHeight - 80) window.scrollBy({ top: rb.bottom - window.innerHeight + 100, behavior: 'smooth' }); });
     if (LV.auto && grade === 'best') setTimeout(() => { if (LIVEKEY && document.body.contains(nx)) { LIVEKEY = null; nextQ(); } }, 1200);
@@ -1935,6 +1958,125 @@ function trLive(area, pool) {
     b.onclick = () => answer(i); btns.append(b);
   });
   LIVEKEY = (ev) => { const n = Number(ev.key); if (n >= 1 && n <= r.acts.length) { ev.preventDefault(); answer(n - 1); } };
+}
+
+// ================= v1.18.0 (COLA 26b): 'Why?' panel for vs RFI / vs 3-bet spots (why.json + why_texts.json) =================
+const WROLE = { V: 'Value', B: 'Bluff', C: 'Call', T: 'Trap', F: 'Fold', M: 'Mix' };
+const whyOf = (e) => (WHY && WHYT && e && (e.type === 'vsrfi' || e.type === 'vs3bet') && WHY[e.file]) || null;
+const wNum = (v, sign) => { if (v == null) return '—'; const r = Math.round(v * 10) / 10; return (sign && r > 0 ? '+' : '') + (r === 0 ? '0.0' : r.toFixed(1)); };
+function whyHandType(hd) {
+  const R = 'AKQJT98765432', a = R.indexOf(hd[0]), b = R.indexOf(hd[1]);
+  if (hd.length === 2) return a >= 8 ? 'pair_small' : a >= 4 ? 'pair_mid' : '';
+  if (hd[2] === 's') return hd[0] === 'A' && b >= 5 ? 'axs' : 'sc';
+  return a <= 4 && b <= 4 ? 'off_bw' : 'off_weak';
+}
+function whyActName(a, type) { return a === 'fold' ? 'Fold' : a === 'call' ? 'Call' : a === 'check' ? 'Check' : a === 'allin' ? 'Jam' : a === 'raise' ? (type === 'vsrfi' ? '3-bet' : '4-bet') : a; }
+function whyChart(r, xr, type) {
+  if (!r || !xr || xr.length < 2 || !(xr[0] > 0)) return '<span class="muted">not in range</span>';
+  const L = r.acts.map((a, i) => [whyActName(a, type), xr[i + 1]]).filter(z => z[1] >= 10).sort((p, q) => q[1] - p[1]).slice(0, 2);
+  return L.length === 1 && L[0][1] >= 90 ? `${L[0][0]} ${L[0][1]}%` : L.map(z => `${z[0]} ${z[1]}`).join(' · ');
+}
+function whyKey(e, S, x, hd, r, xr) {
+  const type = e.type, role = x[8];
+  let ctx = '';
+  if (role === 'V' || role === 'B') {
+    let fj = 0, fr = 0; if (r && xr) r.acts.forEach((a, i) => { if (a === 'allin') fj = xr[i + 1] || 0; if (a === 'raise') fr = xr[i + 1] || 0; });
+    ctx = fj > fr ? 'jam' : fr > fj ? 'raise' : (x[3] != null && (x[2] == null || x[3] >= x[2])) ? 'jam' : 'raise';
+    if (ctx === 'raise' && x[2] == null && x[3] != null) ctx = 'jam';
+    if (ctx === 'jam' && x[3] == null && x[2] != null) ctx = 'raise';
+  } else if (role === 'C') {
+    if (e.stack <= 20 && x[3] != null) ctx = 'short';
+    else if (type === 'vsrfi') ctx = e.pos === 'bb' ? 'bb' : e.pos === 'sb' ? 'sb' : 'ip';
+    else ctx = S.ip ? 'ip' : 'oop';
+  } else if (role === 'F') {
+    if (type === 'vsrfi' && e.pos === 'bb') ctx = 'bb';
+    else if (type === 'vs3bet' && hd.length === 3 && hd[2] === 'o' && /[AK]/.test(hd[0])) ctx = 'dominated';
+  }
+  const P = WHYT.play, k1 = `${type}.${role}.${ctx}`, k2 = `${type}.${role}`;
+  if (P[k1]) return k1; if (P[k2]) return k2;
+  return Object.keys(P).find(k => k.startsWith(k2 + '.')) || null;
+}
+function whyFill(t, S, x) {
+  const V = { v: POS_LABEL[S.v] || String(S.v || '').toUpperCase(), pot: S.pot, call: S.call, need: S.need, spr: S.spr, fe: S.fe, fe3: S.fe3, jp: S.jp, wake: S.wake, sqz: S.sqz, o: S.o, t3: S.t3, t: S.t,
+    eq: x[0], evc: wNum(x[1], 1), evr: wNum(x[2], 1), evj: wNum(x[3], 1), fej: x[4], eqc: x[5], fer: x[6], blk: x[7] == null ? null : Math.max(0, x[7]) };
+  return esc(String(t || '')).replace(/\{(\w+)\}/g, (m, k) => V[k] == null ? '—' : String(V[k]));
+}
+// key hands of the spot: best value + value border, trap, mix, best call + call border, best bluff, best fold (+ the current hand)
+function whyKeyHands(S, cur) {
+  const E = Object.entries(S.h), by = {};
+  E.forEach(([hd, x]) => (by[x[8]] || (by[x[8]] = [])).push([hd, x]));
+  Object.values(by).forEach(L => L.sort((p, q) => q[1][0] - p[1][0]));
+  const out = new Set(), add = (z) => { if (z) out.add(z[0]); };
+  const f = (r) => by[r] || [];
+  add(f('V')[0]); add(f('V')[f('V').length - 1]); add(f('T')[0]); add(f('M')[0]);
+  add(f('C')[0]); add(f('C')[f('C').length - 1]);
+  add(f('B').slice().sort((p, q) => (q[1][7] || 0) - (p[1][7] || 0))[0]); add(f('F')[0]);
+  const L = [...out].filter(hd => hd !== cur).slice(0, 8);
+  if (cur && S.h[cur]) L.push(cur);
+  return L.sort((p, q) => S.h[q][0] - S.h[p][0]);
+}
+function whyPanel(e, k0, opts = {}) {
+  const S = whyOf(e); if (!S) return null;
+  const r = rdOf(e), type = e.type, V = POS_LABEL[S.v] || S.v;
+  const sub = type === 'vsrfi' ? `vs ${V} open to ${S.o}bb` : `you opened ${S.o}bb · ${V} 3-bets to ${S.t3}bb`;
+  const el = h(`<div class="card why${opts.lb ? ' whylb' : ''}${store.get('whyc', false) && !opts.lb ? ' closed' : ''}">
+    <div class="why-h"><b>Why?</b><span class="muted">${esc(POS_LABEL[e.pos])} · ${e.stack}bb · ${esc(sub)}</span><button class="mini wtog"></button></div>
+    <div class="why-body"></div><div class="why-tab"></div><div class="why-foot"></div></div>`);
+  const tog = $('.wtog', el), setTog = () => { tog.textContent = el.classList.contains('closed') ? 'Show' : 'Hide'; };
+  $('.why-h', el).onclick = () => { el.classList.toggle('closed'); setTog(); if (!opts.lb) store.set('whyc', el.classList.contains('closed')); };
+  setTog();
+  const raiseLab = type === 'vsrfi' ? '3-bet' : '4-bet';
+  const show = (k) => {
+    const hd = RD.hands[k], x = S.h[hd], xr = r && r.h[k];
+    const body = $('.why-body', el); body.innerHTML = '';
+    if (!x) {
+      body.append(h(`<h3 class="why-t">${esc(hd)}</h3><p class="muted">${type === 'vs3bet' ? `${esc(hd)} is not in your opening range here, so it never faces this 3-bet.` : `${esc(hd)} does not reach this spot.`} Tap another hand.</p>`));
+    } else {
+      const key = whyKey(e, S, x, hd, r, xr), P = key ? WHYT.play[key] : null;
+      const note = (WHYT.hand || {})[whyHandType(hd)], flag = x[8] === 'T' ? '' : (WHYT.flag || {})[x[9]];   // a trap is by definition what the quick model cannot see
+      body.append(h(`<div class="why-t"><span class="wh">${esc(hd)}</span> <span class="wrole r${x[8]}">${WROLE[x[8]] || x[8]}</span> <span class="muted">Chart: ${whyChart(r, xr, type)}</span></div>`));
+      if (P) body.append(h(`<div><p class="why-q">${esc(P.title)}</p><p>${whyFill(P.text, S, x)}</p></div>`));
+      body.append(h(`<div class="stats wnums"><span class="stat">Equity vs his range <b>${x[0]}%</b></span><span class="stat">Need to call <b>${S.need}%</b></span>${x[1] != null ? `<span class="stat">EV call <b>${wNum(x[1], 1)}</b></span>` : ''}${x[2] != null ? `<span class="stat">EV ${raiseLab} <b>${wNum(x[2], 1)}</b></span>` : ''}${x[3] != null ? `<span class="stat">EV jam <b>${wNum(x[3], 1)}</b></span>` : ''}</div>`));
+      if (note) body.append(h(`<p class="why-note">${esc(note)}</p>`));
+      if (flag) body.append(h(`<p class="why-flag f${x[9]}">${esc(flag)}</p>`));
+      if (P && P.rules && P.rules.length) body.append(rulesBox(P.rules));
+    }
+    // key hands table
+    const L = whyKeyHands(S, x ? hd : null), tb = $('.why-tab', el); tb.innerHTML = '';
+    const hasR = L.some(z => S.h[z][2] != null), hasJ = L.some(z => S.h[z][3] != null);
+    const t = h(`<div><p class="why-sub">Key hands in this spot <span class="muted">(tap one)</span></p><div class="wscroll"><table class="hist wtab"><thead><tr><th>Hand</th><th>Chart</th><th>Eq</th><th>EV call</th>${hasR ? `<th>EV ${raiseLab}</th>` : ''}${hasJ ? '<th>EV jam</th>' : ''}<th>Role</th></tr></thead><tbody></tbody></table></div>
+      <p class="muted wfn">EV in big blinds vs folding (= 0). The call EV is an estimate (play after the flop is not simulated). * = the quick model prefers another action: follow the chart.</p></div>`);
+    L.forEach(z => {
+      const y = S.h[z], kk = RD.hands.indexOf(z), yr = r && r.h[kk];
+      const ev = (v) => `<td class="${v == null ? '' : v > 0.05 ? 'evp' : v < -0.05 ? 'evn' : ''}">${wNum(v, 1)}</td>`;
+      const tr = h(`<tr class="wk${z === hd ? ' cur' : ''}"><td><b>${esc(z)}</b></td><td>${whyChart(r, yr, type)}</td><td>${y[0]}%</td>${ev(y[1])}${hasR ? ev(y[2]) : ''}${hasJ ? ev(y[3]) : ''}<td><span class="wrole r${y[8]}">${WROLE[y[8]] || y[8]}${y[9] === 'X' ? '*' : ''}</span></td></tr>`);
+      tr.onclick = () => show(kk);
+      $('tbody', t).append(tr);
+    });
+    tb.append(t);
+    if (el.onPick) el.onPick(k, true);
+  };
+  // spot facts + who calls the jam + terms
+  const ft = $('.why-foot', el);
+  ft.append(h(`<p>Pot <b>${S.pot}bb</b> · to call <b>${S.call}bb</b> → you need <b>${S.need}%</b> equity · SPR after a call <b>${S.spr}</b> · ${esc(V)}'s range: <b>${S.vrange}%</b> of hands${S.sqz ? ` · someone behind squeezes ~<b>${S.sqz}%</b>` : ''}${S.fe != null ? ` · he folds ~<b>${S.fe}%</b> to a jam` : ''}${S.fe3 != null ? ` · ~<b>${S.fe3}%</b> to a ${raiseLab} to ${S.t}bb` : ''}.</p>`));
+  if (S.vcall && S.vcall.length) {
+    const vc = S.vcall, more = vc.length > 22 ? ` +${vc.length - 22} more` : '';
+    ft.append(h(`<p>He calls your jam with: <span class="vc">${esc(vc.slice(0, 22).join(', '))}${more}</span> <span class="muted">(${S.vsrc === 'chart' ? 'his chart vs an all-in' : `hands with at least ${S.jp}% equity vs your jam range`})</span></p>`));
+  }
+  const C = WHYT.concept || {}, cl = { fe: 'Fold equity', price: 'Price', blk: 'Blockers', spr: 'SPR', squeeze: 'Squeeze' };
+  const terms = Object.keys(C).filter(k => C[k]);
+  if (terms.length) ft.append(h(`<details class="why-terms"><summary>Terms</summary>${terms.map(k => `<p><b>${esc(cl[k] || k)}.</b> ${esc(C[k].replace(/^[^:]+:\s*/, ''))}</p>`).join('')}</details>`));
+  el.show = show;
+  el.defHand = () => { const L = whyKeyHands(S, null); const v = L.find(z => S.h[z][8] === 'V') || L[0]; return v ? RD.hands.indexOf(v) : 0; };
+  show(k0 == null || k0 < 0 ? el.defHand() : k0);
+  return el;
+}
+// make the 13x13 mini grid choose the hand of the Why? panel
+function whyGridLink(g, panel) {
+  const cells = [...g.querySelectorAll('.mc')];
+  const mark = (k) => { cells.forEach(c => c.classList.remove('sel')); if (cells[k]) cells[k].classList.add('sel'); };
+  cells.forEach((c, k) => { c.style.cursor = 'pointer'; c.onclick = () => { panel.classList.remove('closed'); panel.show(k); mark(k); const b = panel.getBoundingClientRect(); if (b.top < 60 || b.top > window.innerHeight - 120) panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+  const prev = panel.onPick; panel.onPick = (k, quiet) => { mark(k); if (prev) prev(k, quiet); };
 }
 
 // ================= AJUSTES =================
