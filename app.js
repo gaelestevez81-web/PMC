@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.25.0';
+const VERSION = '1.26.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -1810,7 +1810,7 @@ function miniGrid(r, k0, opts = {}) {
         parts.forEach(([cat, v]) => { st.push(`${VBC[cat]} ${acc}% ${acc + v}%`); acc += v; tot += v; if (cat === 'T') tp += v; seen.add(cat); });
         if (tot > 0 && tp / tot >= 0.25) c.classList.add('trap');
         const dom = parts[0][0];   // the label sits on the left part
-        if (VBLIGHT.has(dom)) c.classList.add('lt');
+        if (vbLight(dom)) c.classList.add('lt');
         c.title = `${RD.hands[k]}: ` + parts.map(([cat, v]) => `${vbLab(cat, r.type)} ${v}%`).join(' · ');
       } else r.acts.forEach((a, i) => { const v = x[i + 1]; if (v > 0) { st.push(`${LCOL[a]} ${acc}% ${acc + v}%`); acc += v; } });
       c.prepend(h(`<div class="fl" style="height:${Math.max(6, x[0])}%;background:linear-gradient(90deg, ${st.join(', ')})"></div>`));
@@ -1827,7 +1827,14 @@ function miniGrid(r, k0, opts = {}) {
 // vs open-jam / vs all-in: call ahead of his range (eq >= 50%) or call priced in (eq < 50% but above the price), fold. Mixed hands are painted by parts.
 const VB = { v: !!store.get('vbcol2', true) };   // v1.24.1: ON by default (new key, so everybody starts with it on)
 const VBC = { RV: '#F2A7C3', RB: '#FFD600', JV: '#7B1630', JB: '#0A0A0A', C: '#43A047', T: '#43A047', L: '#8BC34A', CA: '#1B5E20', CP: '#7CB342', F: '#4F7A99' };
-const VBLIGHT = new Set(['RV', 'RB', 'CP', 'L']);   // light colours -> dark hand label
+// v1.26.0: the 4 aggressive colours can be chosen in Settings (store 'vbpal'); light colours get a dark hand label
+const VBDEF = { JV: '#7B1630', JB: '#0A0A0A', RV: '#F2A7C3', RB: '#FFD600' };
+const VBPAL = ['#7B1630', '#C62828', '#8E24AA', '#4A148C', '#0A0A0A', '#37474F', '#F2A7C3', '#F48FB1', '#FFD600', '#FB8C00', '#FFF176', '#00ACC1', '#1E88E5', '#5D4037', '#FFFFFF', '#E0E0E0'];
+function vbLum(hex) { const n = parseInt(String(hex).slice(1), 16); if (isNaN(n)) return 0; const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+const vbLight = (cat) => vbLum(VBC[cat]) > 0.3;
+const vbIcon = () => `background:linear-gradient(90deg, ${VBC.JV} 0 25%, ${VBC.JB} 25% 50%, ${VBC.RV} 50% 75%, ${VBC.RB} 75%)`;
+function vbApplyPal() { const P = store.get('vbpal', {}) || {}; Object.keys(VBDEF).forEach(k => { VBC[k] = /^#[0-9a-fA-F]{6}$/.test(P[k] || '') ? P[k] : VBDEF[k]; }); }
+queueMicrotask(() => vbApplyPal());   // after VBDEF exists
 const VBORD = ['RV', 'RB', 'JV', 'JB', 'CA', 'CP', 'C', 'T', 'L', 'F'];
 const VBTYPES = ['vsrfi', 'vs3bet', 'rfi', 'vsopenjam', 'vsallin', 'vslimp', 'limp-vsraise', 'limp-vsallin'];   // v1.25.0: + limp charts (why.json 'vbonly' rows)
 const LIMPT = (t) => t === 'vslimp' || t === 'limp-vsraise' || t === 'limp-vsallin';
@@ -1874,7 +1881,7 @@ function vbParts(r, S, k) {   // [[cat, %], ...] in chart order (several parts =
 }
 function vbBar(g, r) {
   if (g._bar || !g.parentNode) return;
-  const bar = h(`<div class="vbbar"><button class="mini vbtog" type="button"><i class="vbic"></i><span class="vbtx">Value / Bluff colors</span></button><div class="vbleg"></div></div>`);
+  const bar = h(`<div class="vbbar"><button class="mini vbtog" type="button"><i class="vbic" style="${vbIcon()}"></i><span class="vbtx">Value / Bluff colors</span></button><div class="vbleg"></div></div>`);
   const b = $('.vbtog', bar), lg = $('.vbleg', bar);
   b.onclick = (ev) => { ev.stopPropagation(); setVB(!VB.v); };
   bar._sync = () => {
@@ -1902,7 +1909,7 @@ function vbTileSync(b) { $('.vbtx', b).textContent = VB.v ? 'Value / Bluff color
 function vbTileBar(entries) {
   const withVB = entries.filter(e => vbSpot(RDF[e.file]));
   if (!withVB.length) return null;
-  const bar = h(`<div class="vbbar vbtiles"><button class="mini vbtog vbtiletog" type="button"><i class="vbic"></i><span class="vbtx"></span></button><div class="vbleg"></div></div>`);
+  const bar = h(`<div class="vbbar vbtiles"><button class="mini vbtog vbtiletog" type="button"><i class="vbic" style="${vbIcon()}"></i><span class="vbtx"></span></button><div class="vbleg"></div></div>`);
   const b = $('.vbtiletog', bar); vbTileSync(b); b.onclick = () => setVB(!VB.v);
   if (VB.v) {
     const cats = new Set(); let type = null;
@@ -2484,6 +2491,27 @@ function bdPanel(e, k0, opts = {}) {
 }
 
 // ================= AJUSTES =================
+// v1.26.0: palette for the 4 aggressive roles (all-in / 3-bet x value / bluff). 3-bet colours are also used for 4-bets, opens and iso-raises.
+function vbSettings(box) {
+  const ROWS = [['JV', 'All-in — value', '99 jams to get called by worse'], ['JB', 'All-in — bluff', '44 jams to make better hands fold'], ['RV', '3-bet — value', 'also 4-bet / open / iso-raise for value'], ['RB', '3-bet — bluff', 'also 4-bet bluff / open to steal']];
+  const paint = () => {
+    box.innerHTML = '';
+    box.append(h('<p class="muted" style="font-size:13px;margin:0 0 8px">Pick the colours of the 13×13 grids (Trainer, Ranges, See chart, Fix leaks). Call, fold and trap keep their colours.</p>'));
+    ROWS.forEach(([k, lab, hint]) => {
+      const row = h(`<div class="vbsrow"><div class="vbsl"><i class="vbsw big" style="background:${VBC[k]}"></i><div><b>${lab}</b><br><span class="muted" style="font-size:12px">${hint}</span></div>
+        <label class="mini vbpick2">Custom…<input type="color" value="${VBC[k]}"></label></div><div class="vbsp"></div></div>`);
+      const set = (c) => { const P = store.get('vbpal', {}) || {}; P[k] = c; store.set('vbpal', P); vbApplyPal(); paint(); };
+      $('input', row).onchange = (ev) => set(ev.target.value);
+      VBPAL.forEach(c => { const b = h(`<button class="vbdot${c.toLowerCase() === VBC[k].toLowerCase() ? ' on' : ''}" style="background:${c}" title="${c}" aria-label="${c}"></button>`); b.onclick = () => set(c); $('.vbsp', row).append(b); });
+      box.append(row);
+    });
+    const pv = h(`<div class="vbprev"><span class="muted" style="font-size:12px">Preview</span><div class="mgrid vbon vbpv">${[['99', 'JV'], ['44', 'JB'], ['KK', 'RV'], ['A5s', 'RB'], ['AJs', 'C'], ['72o', 'F']].map(([hd, c]) => `<div class="mc${vbLight(c) ? ' lt' : ''}"><div class="fl" style="height:100%;background:${VBC[c]}"></div><span>${hd}</span></div>`).join('')}</div></div>`);
+    box.append(pv);
+    const rs = h('<button class="btn ghost" style="margin-top:10px">Back to the default colours</button>');
+    rs.onclick = () => { store.set('vbpal', {}); vbApplyPal(); paint(); }; box.append(rs);
+  };
+  paint();
+}
 async function viewSettings(m) {
   const imported = await getMeta('importedAt').catch(() => null);
   const mediaN = await getMeta('mediaCount').catch(() => null);
@@ -2508,7 +2536,9 @@ async function viewSettings(m) {
       <button class="btn ghost" id="s-t">Reset trainer progress (by month / all time)…</button>
       <button class="btn ghost" id="s-p">Reset study path (${DONE.size})</button>
     </div>
+    <h3>Value / Bluff colors</h3><div id="s-vb"></div>
     <p class="muted" style="font-size:12px;margin-top:18px">Poker Masterclass Coach · v${VERSION}</p></div>`));
+  vbSettings($('#s-vb'));
   $('#s-imp').onclick = runImport; $('#s-med').onclick = runImport;
   $('#s-k').onclick = () => { if (confirm('Clear all rules marked as mastered?')) { KNOWN.clear(); saveKnown(); rerender(); } };
   $('#s-p').onclick = () => { if (confirm('Clear the lessons marked as studied?')) { DONE.clear(); saveDone(); rerender(); } };
