@@ -268,11 +268,20 @@ function brStakesAll(m) {
 //   Turbo = BR needed and SELL % × 1.25 · Hyper = × 1.5         (P-S)
 //   Dashboard K10/K11 = how many tournaments of the list are played without selling / need selling.
 const BR_LEVELS = [1100, 888, 777, 660, 550, 500, 444, 400, 330, 300, 250, 215, 188, 150, 125, 109, 100, 88, 80, 77, 66, 60, 54, 50, 44, 40, 33, 30, 25, 21.6, 20, 15, 13, 11, 10, 9, 8, 5.5, 5, 4, 3.5, 3, 2.5, 2, 1.1];
-const BR_SEL_DEF = [[5,650],[5,1500],[5,3500],[5,5000],[5,15000],[5.5,5000],[5.5,7500],[5.5,10000],[5.5,25000],[8,600],[8,1000],[8,1500],[8,1800],[8,2000],[8,2500],[8,3000],[8,5200],[8,6600],[8.88,1750],[8.88,3500],[8.88,4000],[8.88,6000],[8.88,7500],[8.88,10000],[8.88,17500],[8.88,20000],[8.88,25000],[8.88,40000],[8.88,45000],[10,750],[10,1500],[10,2000],[10,3000],[10,4000],[10,6000],[10,8000],[10,10000],[10,17500],[10,150000],[10,200000],[10.8,1250],[10.8,2500],[10.8,3500],[10.8,4500],[10.8,5500],[10.8,7500],[10.8,9000],[10.8,12500],[10.8,15000],[10.8,20000],[10.8,25000],[10.8,30000],[10.8,35000],[10.8,40000],[10.8,100000],[10.8,200000]];
+// v1.17.2: + 23 cheaper tournaments sent by the user 2026-12-05 ($2 - $3.20), added to the start
+const BR_SEL_ADD2 = [[2,700],[2,1000],[2,1250],[2,1750],[2,2500],[2,4000],[2.5,600],[2.5,1000],[2.5,1500],[2.5,2250],[2.5,2500],[2.5,3000],[2.5,5000],[2.5,7000],[2.5,10000],[3,1000],[3,2500],[3,25000],[3.2,1000],[3.2,1450],[3.2,3500],[3.2,5000],[3.2,6500]];
+const BR_SEL_DEF = [...BR_SEL_ADD2, [5,650],[5,1500],[5,3500],[5,5000],[5,15000],[5.5,5000],[5.5,7500],[5.5,10000],[5.5,25000],[8,600],[8,1000],[8,1500],[8,1800],[8,2000],[8,2500],[8,3000],[8,5200],[8,6600],[8.88,1750],[8.88,3500],[8.88,4000],[8.88,6000],[8.88,7500],[8.88,10000],[8.88,17500],[8.88,20000],[8.88,25000],[8.88,40000],[8.88,45000],[10,750],[10,1500],[10,2000],[10,3000],[10,4000],[10,6000],[10,8000],[10,10000],[10,17500],[10,150000],[10,200000],[10.8,1250],[10.8,2500],[10.8,3500],[10.8,4500],[10.8,5500],[10.8,7500],[10.8,9000],[10.8,12500],[10.8,15000],[10.8,20000],[10.8,25000],[10.8,30000],[10.8,35000],[10.8,40000],[10.8,100000],[10.8,200000]];
 const BR_MU_DEF = { mega: 1.2, high: 1.1, ml: 1.1, med: 1.1, small: 1.1 };
 const brSelDefault = () => BR_SEL_DEF.map(([bi, gtd]) => ({ bi, gtd, fa: 1.2 }));
 if (!BR.mu) BR.mu = Object.assign({}, BR_MU_DEF);
 if (!Array.isArray(BR.sel)) BR.sel = brSelDefault();
+if (!BR.selAdd2) {   // add them once to the list already saved, in price order, skipping any already there
+  const have = new Set(BR.sel.map(r => +r.bi + ':' + +r.gtd));
+  BR_SEL_ADD2.forEach(([bi, gtd]) => { if (have.has(bi + ':' + gtd)) return;
+    const at = BR.sel.findIndex(r => +r.bi > bi); const row = { bi, gtd, fa: 1.2 };
+    at < 0 ? BR.sel.push(row) : BR.sel.splice(at, 0, row); });
+  BR.selAdd2 = 1; saveBR();
+}
 if (BR.turbo == null) BR.turbo = 1.25;
 if (BR.hyper == null) BR.hyper = 1.5;
 if (!BR.sf) BR.sf = 'all';
@@ -387,7 +396,7 @@ function brSelection(m) {
   const bar = c.querySelector('.row');
   const b1 = h('<button class="btn ghost small">+ Add an empty row</button>'); b1.onclick = () => { BR.sel.push({ bi: 0, gtd: 0, fa: 1.2 }); saveBR(); rerender(); };
   const b3 = h('<button class="btn ghost small">Restore the Excel list</button>');
-  b3.onclick = () => { if (!confirm('Replace your list with the 56 tournaments of your Excel (Mtt Selection)?')) return; BR.sel = brSelDefault(); saveBR(); rerender(); };
+  b3.onclick = () => { if (!confirm('Replace your list with the default ' + BR_SEL_DEF.length + ' tournaments (your Excel + the $2–$3.20 ones)?')) return; BR.sel = brSelDefault(); saveBR(); rerender(); };
   bar.append(b1, b3);
 }
 function brSelling(m) {
