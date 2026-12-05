@@ -815,3 +815,19 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 
 /* v1.23.0 (COLA 28): role 'Steal' for RFI */
 .wrole.rS { background: #B5652B; color: #fff; }
+/* ================= v1.24.0 (COLA 36): 'Value / Bluff colors' ================= */
+.vbbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; max-width: 560px; }
+.vbtog { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--ink); }
+.vbtog .vbic { width: 14px; height: 14px; border-radius: 3px; flex: none; background: linear-gradient(90deg, #C62828 0 33%, #EC7BA6 33% 66%, #43A047 66%); }
+.vbtog.on { background: var(--sage-deep); color: #fff; border-color: var(--sage-deep); }
+.vbleg { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ink); width: 100%; }
+.vbli { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.vbli.vbnote { color: var(--muted); white-space: normal; }
+.vbsw { width: 12px; height: 12px; border-radius: 3px; flex: none; position: relative; box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
+.vbsw.trapsw::after { content: ''; position: absolute; inset: 1px; border: 1.5px dashed #fff; border-radius: 2px; }
+.mgrid .mc.trap::after { content: ''; position: absolute; inset: 2px; border: 2px dashed #fff; border-radius: 2px; pointer-events: none; }
+body.wide .lw3 .c3g .vbbar { margin-left: auto; margin-right: auto; }
+.bdgw .vbbar { max-width: 420px; }
+@media (max-width: 480px) { .vbleg { font-size: 11px; gap: 3px 10px; } .vbtog { font-size: 12px; padding: 5px 8px; } }
+.lightbox .vbleg { color: #e7ece6; } .lightbox .vbli.vbnote { color: #aab3ab; }
+.lightbox .vbtog:not(.on) { background: #202422; color: #e7ece6; border-color: #3a423c; }

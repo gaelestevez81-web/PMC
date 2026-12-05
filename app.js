@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.23.0';
+const VERSION = '1.24.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -1781,17 +1781,99 @@ function freqBar(r, x, e) {
 }
 function miniGrid(r, k0) {
   const g = h('<div class="mgrid"></div>');
+  const S = vbSpot(r);   // v1.24.0 (COLA 36): spots with why.json can paint value / bluff colours
   r.h.forEach((x, k) => {
-    let fill = '';
-    if (x.length > 1 && x[0] > 0) {
-      let acc = 0; const st = [];
-      r.acts.forEach((a, i) => { const v = x[i + 1]; if (v > 0) { st.push(`${LCOL[a]} ${acc}% ${acc + v}%`); acc += v; } });
-      fill = `<div class="fl" style="height:${Math.max(6, x[0])}%;background:linear-gradient(90deg, ${st.join(', ')})"></div>`;
-    }
-    const c = h(`<div class="mc${k === k0 ? ' me' : ''}${x[0] > 0 ? '' : ' out'}">${fill}<span>${RD.hands[k]}</span></div>`);
+    const c = h(`<div class="mc${k === k0 ? ' me' : ''}${x[0] > 0 ? '' : ' out'}"><span>${RD.hands[k]}</span></div>`);
     g.append(c);
   });
+  g._paint = () => {
+    const on = !!(S && VB.v), cells = g.children, seen = new Set();
+    r.h.forEach((x, k) => {
+      const c = cells[k]; if (!c) return;
+      const old = c.querySelector('.fl'); if (old) old.remove();
+      c.classList.remove('trap'); c.removeAttribute('title');
+      if (!(x.length > 1 && x[0] > 0)) return;
+      let acc = 0; const st = [], parts = on ? vbParts(r, S, k) : null;
+      if (parts) {
+        let tp = 0, tot = 0;
+        parts.forEach(([cat, v]) => { st.push(`${VBC[cat]} ${acc}% ${acc + v}%`); acc += v; tot += v; if (cat === 'T') tp += v; seen.add(cat); });
+        if (tot > 0 && tp / tot >= 0.25) c.classList.add('trap');
+        c.title = `${RD.hands[k]}: ` + parts.map(([cat, v]) => `${vbLab(cat, r.type)} ${v}%`).join(' · ');
+      } else r.acts.forEach((a, i) => { const v = x[i + 1]; if (v > 0) { st.push(`${LCOL[a]} ${acc}% ${acc + v}%`); acc += v; } });
+      c.prepend(h(`<div class="fl" style="height:${Math.max(6, x[0])}%;background:linear-gradient(90deg, ${st.join(', ')})"></div>`));
+    });
+    g._seen = seen;
+    if (g._bar) g._bar._sync();
+  };
+  g._paint();
+  if (S) { g.classList.add('vbable'); queueMicrotask(() => vbBar(g, r)); }
   return g;
+}
+// ================= v1.24.0 (COLA 36): 'Value / Bluff colors' — the 13x13 grid painted by the role of each part of the hand (why.json) =================
+// Roles per part: raise (3-bet / 4-bet / open) value or bluff (steal in RFI), jam value or bluff, call (trap = call with a monster: dashed border),
+// vs open-jam / vs all-in: call ahead of his range (eq >= 50%) or call priced in (eq < 50% but above the price), fold. Mixed hands are painted by parts.
+const VB = { v: !!store.get('vbcol', false) };
+const VBC = { RV: '#C62828', RB: '#EC7BA6', JV: '#6A1B9A', JB: '#FB8C00', C: '#43A047', T: '#43A047', L: '#8BC34A', CA: '#1B5E20', CP: '#7CB342', F: '#4F7A99' };
+const VBORD = ['RV', 'RB', 'JV', 'JB', 'CA', 'CP', 'C', 'T', 'L', 'F'];
+const vbSpot = (r) => (r && WHY && WHYTYPES.includes(r.type) && WHY[r.file] && WHY[r.file].h) ? WHY[r.file] : null;
+function vbLab(cat, type) {
+  const rz = type === 'rfi' ? 'Open' : type === 'vsrfi' ? '3-bet' : '4-bet';
+  if (type === 'rfi') return { RV: 'Open for value', RB: 'Open to steal', JV: 'Jam for value', JB: 'Jam to steal', L: 'Limp', C: 'Limp', T: 'Limp', F: 'Fold' }[cat] || cat;
+  if (isJC(type)) return { CA: 'Call — ahead of his range', CP: 'Call — priced in', F: 'Fold', C: 'Call', T: 'Call' }[cat] || cat;
+  return { RV: `${rz} value`, RB: `${rz} bluff`, JV: 'Jam value', JB: 'Jam bluff', C: 'Call', T: 'Trap (call with a monster)', F: 'Fold' }[cat] || cat;
+}
+function vbCat(type, a, x) {   // role of one part (action a) of a hand; x = why.json row
+  const eq = x[0];
+  if (a === 'fold') return 'F';
+  if (a === 'call' || a === 'check') { if (isJC(type)) return eq != null && eq >= 50 ? 'CA' : 'CP'; if (type === 'rfi') return 'L'; return eq != null && eq >= 60 ? 'T' : 'C'; }
+  if (a === 'raise') return eq != null && eq >= 50 ? 'RV' : 'RB';
+  if (a === 'allin') {
+    if (isJC(type)) return eq != null && eq >= 50 ? 'CA' : 'CP';
+    const ej = x[5] != null ? x[5] : eq;
+    return (ej != null && ej >= 50) || (type !== 'rfi' && eq != null && eq >= 50) ? 'JV' : 'JB';
+  }
+  return 'F';
+}
+function vbRole(type, a, role) {   // the hand's own role (why.json) for its main action — same rule, without rounding doubts
+  if (role === 'F') return 'F';
+  if (role === 'T') return 'T';
+  if (role === 'V') return a === 'raise' ? 'RV' : a === 'allin' ? (isJC(type) ? 'CA' : 'JV') : isJC(type) ? 'CA' : null;
+  if (role === 'B' || role === 'S') return a === 'raise' ? 'RB' : a === 'allin' ? 'JB' : null;
+  if (role === 'C') return isJC(type) ? 'CP' : type === 'rfi' ? 'L' : 'C';
+  return null;
+}
+function vbParts(r, S, k) {   // [[cat, %], ...] in chart order (several parts = mixed hand)
+  const x = r.h[k], w = S.h[RD.hands[k]];
+  if (!w) return null;
+  let bi = 0; r.acts.forEach((a, i) => { if (x[i + 1] > x[bi + 1]) bi = i; });
+  const out = [];
+  r.acts.forEach((a, i) => {
+    const v = x[i + 1]; if (!(v > 0)) return;
+    const cat = (i === bi && w[8] !== 'M' && vbRole(r.type, a, w[8])) || vbCat(r.type, a, w);
+    const last = out[out.length - 1];
+    if (last && last[0] === cat) last[1] += v; else out.push([cat, v]);
+  });
+  return out;
+}
+function vbBar(g, r) {
+  if (g._bar || !g.parentNode) return;
+  const bar = h(`<div class="vbbar"><button class="mini vbtog" type="button"><i class="vbic"></i>Value / Bluff colors</button><div class="vbleg"></div></div>`);
+  const b = $('.vbtog', bar), lg = $('.vbleg', bar);
+  b.onclick = (ev) => { ev.stopPropagation(); setVB(!VB.v); };
+  bar._sync = () => {
+    b.classList.toggle('on', VB.v); b.setAttribute('aria-pressed', VB.v ? 'true' : 'false');
+    b.title = VB.v ? 'Back to the chart colours (Fold / Call / Raise / Jam)' : 'Paint each hand by why it is played: value, bluff, call, trap, fold';
+    if (!VB.v) { lg.innerHTML = ''; lg.style.display = 'none'; return; }
+    const seen = g._seen || new Set(), cats = VBORD.filter(c => seen.has(c));
+    lg.style.display = '';
+    lg.innerHTML = cats.map(c => c === 'T' ? `<span class="vbli"><i class="vbsw trapsw" style="background:${VBC.T}"></i>${esc(vbLab('T', r.type))}</span>` : `<span class="vbli"><i class="vbsw" style="background:${VBC[c]}"></i>${esc(vbLab(c, r.type))}</span>`).join('')
+      + `<span class="vbli vbnote">Split square = mixed hand, painted by parts${isJC(r.type) ? ' · ahead = 50%+ equity vs his range' : ''}</span>`;
+  };
+  g._bar = bar; g.parentNode.insertBefore(bar, g); bar._sync();
+}
+function setVB(v) {
+  VB.v = !!v; store.set('vbcol', VB.v);
+  document.querySelectorAll('.mgrid.vbable').forEach(g => g._paint && g._paint());
 }
 function tableHTML(e, ts, cards) {   // v1.16.0: seats outside the felt, each action in front of its seat (like a poker room)
   const hi = POS.indexOf(e.pos), n = POS.length;
