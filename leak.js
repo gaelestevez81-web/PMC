@@ -1499,7 +1499,8 @@ function lfFixBody(b, x, st, P, hs) {
       const bp = e && k >= 0 && typeof bdPanel === 'function' ? bdPanel(e, k, { lb: true, grid: true }) : null;   // v1.20.0: Range breakdown of the leak's spot
       const two = h('<div class="lf2"></div>'); b.append(two);   // v1.21.0: breakdown | Why? side by side in wide layout
       if (bp) { const w = h(`<div class="lfwhy"><p class="muted" style="font-size:12px;margin:10px 0 0">Range breakdown — the whole ${esc(spotName(z[1]))} range at ${e.stack}bb: what folds, calls, 3-bets and jams, and why.</p></div>`); w.append(bp); two.append(w); }
-      if (wp) { const w = h(`<div class="lfwhy"><p class="muted" style="font-size:12px;margin:10px 0 0">Why? — your costliest example (${esc(z[1].hand)}, ${esc(spotName(z[1]))}, chart ${e.stack}bb). Tap other hands in the table.</p></div>`); w.append(wp); two.append(w); } }
+      if (wp) { const w = h(`<div class="lfwhy"><p class="muted" style="font-size:12px;margin:10px 0 0">Why? — your costliest example (${esc(z[1].hand)}, ${esc(spotName(z[1]))}, chart ${e.stack}bb). Tap other hands in the table.</p></div>`); w.append(wp); two.append(w); }
+      if (!bp && !wp && RDF[z[1].file] && typeof miniGrid === 'function') { const w = h(`<div class="lfwhy"><p class="muted" style="font-size:12px;margin:10px 0 0">The whole ${esc(spotName(z[1]))} range at ${e.stack}bb (your hand ${esc(z[1].hand)} outlined).</p></div>`); w.append(miniGrid(RDF[z[1].file], k)); two.append(w); } }
   }
   // PRACTISE + STATUS
   const pr = h('<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:12px"></div>'); b.append(pr);
