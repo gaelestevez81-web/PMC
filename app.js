@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.19.0';
+const VERSION = '1.23.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -81,7 +81,7 @@ let BY = {};               // BY[pos][stack] = [entries]
 let RD = null;             // rangedata.json (v1.8): measured frequencies per hand
 let RDF = {};
 let PJ = null, GLOSS = {}, KEYX = {}, CAPS = {};
-let WHY = null, WHYT = null;   // v1.18: why.json, why_texts.json (Trainer 'Why?' panel)
+let WHY = null, WHYT = null, BD = null, BDT = null;   // v1.20: breakdown.json, range_texts.json (Range breakdown)   // v1.18: why.json, why_texts.json (Trainer 'Why?' panel)
    // v1.13: path.json, glossary.json, keys.json, captions.json              // file -> measured range
 const ready = () => !!(PR && FICHAS.length);
 
@@ -96,7 +96,7 @@ function loadData(d) {
   RULE = {}; MASTER = {};
   (PR.masters || []).forEach(m => { MASTER[m.code] = m; m.rules.forEach(r => { r.master = m.code; RULE[r.code] = r; }); });
   buildRanges(d.ranges || []);
-  PJ = d.path || null; GLOSS = d.glossary || {}; KEYX = d.keys || {}; CAPS = d.captions || {}; WHY = d.why || null; WHYT = d.why_texts || null; PATH = null; GLRE = null;
+  PJ = d.path || null; GLOSS = d.glossary || {}; KEYX = d.keys || {}; CAPS = d.captions || {}; WHY = d.why || null; WHYT = d.why_texts || null; BD = d.breakdown || null; BDT = d.range_texts || null; PATH = null; GLRE = null;
   RD = d.rangedata || null; RDF = {}; if (RD && RD.ranges) RD.ranges.forEach(r => RDF[r.file] = r);
 }
 function buildRanges(list) {
@@ -178,11 +178,11 @@ async function importZip(file, onProgress) {
   const rdf = zip.file(prefix + 'rangedata.json');
   const rangedata = rdf ? JSON.parse(await rdf.async('string')) : null;
   const opt = async (n) => { const z = zip.file(prefix + n); return z ? JSON.parse(await z.async('string')) : null; };
-  const path = await opt('path.json'), glossary = await opt('glossary.json'), keys = await opt('keys.json'), captions = await opt('captions.json'), why = await opt('why.json'), why_texts = await opt('why_texts.json');
+  const path = await opt('path.json'), glossary = await opt('glossary.json'), keys = await opt('keys.json'), captions = await opt('captions.json'), why = await opt('why.json'), why_texts = await opt('why_texts.json'), breakdown = await opt('breakdown.json'), range_texts = await opt('range_texts.json');
   onProgress(0.03, 'Reading lessons…');
   const fichas = {};
   for (const f of index) { const z = zip.file(prefix + f.file); if (z) fichas[f.file] = await z.async('string'); }
-  await setMeta('data', { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, why, why_texts, ranges: [] });
+  await setMeta('data', { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, why, why_texts, breakdown, range_texts, ranges: [] });
   // imágenes de rangos
   await idb('img', 'readwrite', s => { const r = s.openCursor(); r.onsuccess = () => { const c = r.result; if (c) { if (!String(c.key).startsWith('media/')) c.delete(); c.continue(); } }; return null; });
   const ok = [];
@@ -197,7 +197,7 @@ async function importZip(file, onProgress) {
     await idb('img', 'readwrite', s => { chunk.forEach((e, j) => { if (blobs[j]) { s.put(blobs[j], e.file); ok.push(e); } }); });
     onProgress(0.05 + 0.95 * Math.min(1, (i + BATCH) / ranges.length), `Saving ranges… ${Math.min(ranges.length, i + BATCH)}/${ranges.length}`);
   }
-  const data = { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, why, why_texts, ranges: ok };
+  const data = { manifest, index, principles, playbook, media, stack_spots, fichas, rangedata, path, glossary, keys, captions, why, why_texts, breakdown, range_texts, ranges: ok };
   await setMeta('data', data);
   await setMeta('importedAt', new Date().toISOString());
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
@@ -327,6 +327,27 @@ function onTaps(el, single, dbl) {
     last = now; if (single) single(ev);
   });
 }
+// ================= v1.21.0 (COLA 35): 'Wide layout' — 3 columns on wide screens (Range breakdown | trainer + grid | Why?) =================
+const WIDE = { v: !!store.get('wide', false) };
+const wideOK = () => window.innerWidth >= 1200;   // below 1200px the CSS falls back to one column even if the button is on
+function wideLabel(b) { b.innerHTML = WIDE.v ? '<span class="wic">▥</span> Normal layout' : '<span class="wic">▥</span> Wide layout'; b.title = (WIDE.v ? 'Back to one column' : 'Range breakdown | trainer | Why? side by side') + ' (key W)'; b.setAttribute('aria-pressed', WIDE.v ? 'true' : 'false'); }
+function wideBtn(cls) { const b = h(`<button class="widebtn ${cls || ''}" type="button"></button>`); wideLabel(b); b.onclick = () => setWide(!WIDE.v); return b; }
+function setWide(v) {
+  WIDE.v = !!v; store.set('wide', WIDE.v); document.body.classList.toggle('wide', WIDE.v);
+  document.querySelectorAll('.widebtn').forEach(wideLabel);
+  if (lbEntry && !$('#lightbox').classList.contains('hidden')) paintLB();
+  setTimeout(fitAll, 30);
+}
+function wideTop() { const t = document.querySelector('header.top'); if (t) document.documentElement.style.setProperty('--wtop', t.offsetHeight + 'px'); }
+window.addEventListener('resize', wideTop);
+function wide3(cls) { return h(`<div class="lw3 ${cls || ''}"><div class="c3c"></div><div class="c3l"></div><div class="c3r"></div><div class="c3g"></div></div>`); }
+document.addEventListener('keydown', ev => {
+  if ((ev.key !== 'w' && ev.key !== 'W') || ev.metaKey || ev.ctrlKey || ev.altKey || !wideOK()) return;
+  const t = ev.target; if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+  const lbOpen = !$('#lightbox').classList.contains('hidden');
+  if (lbOpen ? !$('#lb-wide') || $('#lb-wide').style.display === 'none' : !document.querySelector('main .widebtn')) return;
+  ev.preventDefault(); setWide(!WIDE.v);
+});
 // ---------- lightbox ----------
 let lbZoom = 1, lbEntry = null, LBHAND = null;
 const LBMODE = { v: store.get('lbmode', 'smart') };
@@ -339,20 +360,28 @@ function paintLB() {
   const sc = $('.lb-scroll'); sc.innerHTML = ''; const e = lbEntry; if (!e) return;
   const isRange = !!e.pos;
   $('#lb-mode').style.display = isRange ? '' : 'none';
+  $('#lb-wide').style.display = 'none';   // v1.21.0: shown below only when the chart has a breakdown / Why?
   $('#lb-mode').textContent = LBMODE.v === 'smart' ? 'Full screenshot' : 'Hands + actions';
   const avail = () => Math.max(200, sc.clientHeight - 12);
   if (isRange) {
     const rv = rangeView(e, { mode: () => LBMODE.v, avail, zoom: () => lbZoom, onDouble: () => { lbZoom = lbZoom > 1 ? 1 : 2; paintLB(); } });
-    rv.classList.add('lb-rv'); sc.append(rv);
+    rv.classList.add('lb-rv');
     // v1.18.0: Why? panel under the chart (vs RFI / vs 3-bet)
-    const rr = rdOf(e), wp = rr && whyPanel(e, LBHAND, { lb: true });
-    sc.classList.toggle('haswhy', !!wp);
+    const rr = rdOf(e), wp = rr && whyPanel(e, LBHAND, { lb: true }), bp = rr && bdPanel(e, LBHAND, { lb: true });   // v1.20.0: + Range breakdown
+    sc.classList.toggle('haswhy', !!(wp || bp));
+    $('#lb-wide').style.display = (wp || bp) ? '' : 'none';
+    if (wp || bp) {
+      // v1.21.0: 3 columns in wide layout (breakdown | chart + grid | Why?); one column otherwise (chart, grid, breakdown, Why?)
+      const L3 = wide3('lbx whylbwrap'), [cc, cl, cr, cg] = L3.children; sc.append(L3); cc.append(rv);
+      cg.append(h(`<p class="lbhint">${wp ? 'Tap a hand to see why the chart plays it that way.' : ''}</p>`));
+      const g = miniGrid(rr, -1); cg.append(g); if (bp) cl.append(bp); if (wp) cr.append(wp);
+      if (bp) bp.linkGrid(g);
+      L3.addEventListener('click', ev => { const a = ev.target.closest('a[href^="#/"]'); if (a) $('#lb-close').click(); });
+    } else sc.append(rv);
     if (wp) {
-      const wrap = h('<div class="whylbwrap"><p class="lbhint">Tap a hand to see why the chart plays it that way.</p></div>');
-      const g = miniGrid(rr, -1); wrap.append(g, wp); sc.append(wrap);
+      const g = $('.whylbwrap .c3g .mgrid', sc);
       whyGridLink(g, wp); const prev = wp.onPick; wp.onPick = (k, q) => { LBHAND = k; prev && prev(k, q); };
       wp.show(LBHAND == null ? wp.defHand() : LBHAND);
-      wrap.addEventListener('click', ev => { const a = ev.target.closest('a[href^="#/"]'); if (a) $('#lb-close').click(); });
     }
   } else {
     sc.classList.remove('haswhy');
@@ -410,7 +439,7 @@ const ZOOM = store.get('pzoom', {});
 const zoomKey = () => ((location.hash.replace(/^#\/?/, '') || 'home').split('/')[0]) || 'home';
 function applyZoom() {
   const k = zoomKey(), z = ZOOM[k] || 1, m = document.getElementById('main');
-  if (m) m.style.zoom = z === 1 ? '' : z;
+  if (m) { m.style.zoom = z === 1 ? '' : z; m.style.setProperty('--pz', z); }   // v1.21.0: --pz keeps the wide-layout side columns inside the screen when zoomed
   const b = document.getElementById('zpct'); if (b) b.textContent = Math.round(z * 100) + '%';
 }
 function setZoom(d) {
@@ -1488,7 +1517,8 @@ function trainerRun(m) {
   }
   const head = h(`<div>${ses.leak ? `<div class="muted" style="font-size:13px;margin-bottom:4px">Drilling your leak: <b>${esc(ses.leak)}</b></div>` : ''}<div class="row" style="justify-content:space-between"><b>${MODES[ses.mode]} · ${ses.i + 1} / ${ses.n}</b>
     <span class="score"><span>✅ ${ses.ok}</span>${ses.mode === 'flash' || ses.mode === 'live' ? `<span>🟡 ${ses.mid}</span>` : ''}<span>❌ ${ses.bad}</span></span>
-    <a class="mini" href="#/trainer">Exit</a></div><div class="qprog"><div style="width:${100 * ses.i / ses.n}%"></div></div></div>`);
+    <span class="row" style="gap:8px"><span class="wbslot"></span><a class="mini" href="#/trainer">Exit</a></span></div><div class="qprog"><div style="width:${100 * ses.i / ses.n}%"></div></div></div>`);
+  if (ses.mode === 'live') $('.wbslot', head).append(wideBtn('mini'));   // v1.21.0
   m.append(head);
   const area = h('<div class="card"></div>'); m.append(area);
   ({ pick: trPick, guess: trGuess, flash: trFlash, live: trLive })[ses.mode](area, pool);
@@ -1920,10 +1950,16 @@ function trLive(area, pool) {
   if (!pool.length) { area.append(h('<p>No measured ranges for this filter. Re-import the latest DATA zip (it contains rangedata.json).</p>')); return; }
   const e = pick(pool), r = rdOf(e), k = ((ses && ses.focus && Math.random() < 0.6) ? pickFocus(r, ses.focus) : null) ?? pickHand(r), x = r.h[k], hand = RD.hands[k];
   const cards = dealCards(hand), ts = tableState(e);
-  area.append(h(`<div class="lhead"><b>${esc(POS_LABEL[e.pos])} · ${e.stack}bb</b> <span class="muted">· ${esc(spotLabel(e))}</span></div>`));
-  area.append(h(tableHTML(e, ts, cards)));
-  const btns = h('<div class="lbtns"></div>'); area.append(btns);
-  const res = h('<div></div>'); area.append(res);
+  // v1.21.0: 3-column skeleton (wide layout = breakdown | table + grid | Why?; one column below 1200px or with the button off)
+  const L3 = wide3('ltr'), [cc, cl, cr, cg] = L3.children; area.append(L3);
+  const isVs = WHYTYPES.includes(e.type) && !!(WHY && WHY[e.file]);   // v1.23.0: every type with panels
+  cl.append(h(`<div class="w3ph"><b>Range breakdown</b><span>${isVs ? 'Answer to see the whole range by action and why each part plays that way.' : 'No range breakdown for this spot type yet.'}</span></div>`));
+  cr.append(h(`<div class="w3ph"><b>Why?</b><span>${isVs ? 'Answer to see why the chart plays this hand that way.' : 'No Why? panel for this spot type yet.'}</span></div>`));
+  cg.append(h('<div class="w3ph"><b>Whole range</b><span>The 13×13 grid of this spot appears here after you answer.</span></div>'));
+  cc.append(h(`<div class="lhead"><b>${esc(POS_LABEL[e.pos])} · ${e.stack}bb</b> <span class="muted">· ${esc(spotLabel(e))}</span></div>`));
+  cc.append(h(tableHTML(e, ts, cards)));
+  const btns = h('<div class="lbtns"></div>'); cc.append(btns);
+  const res = h('<div></div>'); cc.append(res);
   let done = false;
   const answer = (i) => {
     if (done) return; done = true;
@@ -1944,13 +1980,14 @@ function trLive(area, pool) {
     res.append(h(freqBar(r, x, e)));
     if (x[0] < 100) res.append(h(`<p class="muted" style="font-size:12px;margin:4px 0 0">Only ${x[0]}% of ${hand} combos reach this spot (the rest left earlier in the hand).</p>`));
     if (/lowres|approx/.test(r.check)) res.append(h('<p class="muted" style="font-size:12px;margin:4px 0 0">Very small range: frequencies are approximate (thin bars in the chart).</p>'));
-    const wp = whyPanel(e, k); if (wp) res.append(wp);   // v1.18.0: Why? panel
+    const bp = bdPanel(e, k); if (bp) { cl.innerHTML = ''; cl.append(bp); }   // v1.20.0: Range breakdown (the whole range by action) — v1.21.0: left column
+    const wp = whyPanel(e, k); if (wp) { cr.innerHTML = ''; cr.append(wp); }   // v1.18.0: Why? panel — v1.21.0: right column
     const gw = h(`<div class="mgwrap"><p class="muted" style="font-size:12px;margin:10px 0 4px">Whole range (height of each square = share of combos that reach this spot)${wp ? ' · tap a hand for its Why?' : ''}</p></div>`);
-    const mg = miniGrid(r, k); gw.append(mg); res.append(gw); if (wp) whyGridLink(mg, wp);
+    const mg = miniGrid(r, k); gw.append(mg); cg.innerHTML = ''; cg.append(gw); if (wp) whyGridLink(mg, wp); if (bp) bp.linkGrid(mg);
     $('#lnext', nx).onclick = () => { LIVEKEY = null; nextQ(); };
     $('#lchart', nx).onclick = () => openLightbox(e, k);
     LIVEKEY = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); LIVEKEY = null; nextQ(); } };
-    requestAnimationFrame(() => { const rb = nx.getBoundingClientRect(); if (rb.bottom > window.innerHeight - 80) window.scrollBy({ top: rb.bottom - window.innerHeight + 100, behavior: 'smooth' }); });
+    if (!(WIDE.v && wideOK())) requestAnimationFrame(() => { const rb = nx.getBoundingClientRect(); if (rb.bottom > window.innerHeight - 80) window.scrollBy({ top: rb.bottom - window.innerHeight + 100, behavior: 'smooth' }); });
     if (LV.auto && grade === 'best') setTimeout(() => { if (LIVEKEY && document.body.contains(nx)) { LIVEKEY = null; nextQ(); } }, 1200);
   };
   r.acts.forEach((a, i) => {
@@ -1961,8 +1998,11 @@ function trLive(area, pool) {
 }
 
 // ================= v1.18.0 (COLA 26b): 'Why?' panel for vs RFI / vs 3-bet spots (why.json + why_texts.json) =================
-const WROLE = { V: 'Value', B: 'Bluff', C: 'Call', T: 'Trap', F: 'Fold', M: 'Mix' };
-const whyOf = (e) => (WHY && WHYT && e && (e.type === 'vsrfi' || e.type === 'vs3bet') && WHY[e.file]) || null;
+const WROLE = { V: 'Value', B: 'Bluff', C: 'Call', T: 'Trap', F: 'Fold', M: 'Mix', S: 'Steal' };
+const wRole = (r, type) => type === 'rfi' && r === 'C' ? 'Limp' : (WROLE[r] || r);   // v1.23.0
+const WHYTYPES = ['vsrfi', 'vs3bet', 'rfi', 'vsopenjam', 'vsallin'];   // v1.23.0 (COLA 28): + RFI / vs open-jam / vs all-in
+const isJC = (t) => t === 'vsopenjam' || t === 'vsallin';   // calling an all-in
+const whyOf = (e) => (WHY && WHYT && e && WHYTYPES.includes(e.type) && WHY[e.file]) || null;
 const wNum = (v, sign) => { if (v == null) return '—'; const r = Math.round(v * 10) / 10; return (sign && r > 0 ? '+' : '') + (r === 0 ? '0.0' : r.toFixed(1)); };
 function whyHandType(hd) {
   const R = 'AKQJT98765432', a = R.indexOf(hd[0]), b = R.indexOf(hd[1]);
@@ -1970,16 +2010,100 @@ function whyHandType(hd) {
   if (hd[2] === 's') return hd[0] === 'A' && b >= 5 ? 'axs' : 'sc';
   return a <= 4 && b <= 4 ? 'off_bw' : 'off_weak';
 }
-function whyActName(a, type) { return a === 'fold' ? 'Fold' : a === 'call' ? 'Call' : a === 'check' ? 'Check' : a === 'allin' ? 'Jam' : a === 'raise' ? (type === 'vsrfi' ? '3-bet' : '4-bet') : a; }
+function whyActName(a, type) { return a === 'fold' ? 'Fold' : a === 'call' ? (type === 'rfi' ? 'Limp' : 'Call') : a === 'check' ? 'Check' : a === 'allin' ? 'Jam' : a === 'raise' ? (type === 'rfi' ? 'Open' : type === 'vsrfi' ? '3-bet' : '4-bet') : a; }
 function whyChart(r, xr, type) {
   if (!r || !xr || xr.length < 2 || !(xr[0] > 0)) return '<span class="muted">not in range</span>';
   const L = r.acts.map((a, i) => [whyActName(a, type), xr[i + 1]]).filter(z => z[1] >= 10).sort((p, q) => q[1] - p[1]).slice(0, 2);
   return L.length === 1 && L[0][1] >= 90 ? `${L[0][0]} ${L[0][1]}%` : L.map(z => `${z[0]} ${z[1]}`).join(' · ');
 }
+// ================= v1.22.0 (COLA 34, PMC 74): per-hand 'Why?' — note by hand group x role (why_texts.grp) + facts that belong to this hand only + border check =================
+const wR = (v) => v == null ? v : Math.round(v * 10) / 10;   // v1.22.0: 6.8999999999999995 -> 6.9
+const WRK = 'AKQJT98765432';
+const WRN = { A: 'aces', K: 'kings', Q: 'queens', J: 'jacks', T: 'tens', 9: 'nines', 8: 'eights', 7: 'sevens', 6: 'sixes', 5: 'fives', 4: 'fours', 3: 'threes', 2: 'twos' };
+const WRS = { A: 'ace', K: 'king', Q: 'queen', J: 'jack', T: 'ten', 9: 'nine', 8: 'eight', 7: 'seven', 6: 'six', 5: 'five', 4: 'four', 3: 'three', 2: 'two' };
+function wComb(n, k) { if (k < 0 || k > n) return 0; let r = 1; for (let i = 1; i <= k; i++) r = r * (n - k + i) / i; return r; }
+function whyGrp(type, role, hd) {
+  const G = (WHYT && WHYT.grp) || {}, r = role === 'T' ? 'V' : role, g = bdGroup(hd);
+  if (isJC(type) && r === 'M') return G['jc.M'] || null;   // v1.23.0: all-in calls (call or fold only)
+  if (type === 'rfi' && r === 'M') return G['rfi.M'] || null;
+  return G[`${type}.${r}.${g}`] || (isJC(type) && G[`jc.${r}.${g}`]) || (type === 'rfi' && (r === 'S' || r === 'C') ? null : G[`${r}.${g}`]) || null;
+}
+function wStraights(hd) {   // how many different 5-card straights use both ranks (A plays high and low)
+  const v = (c) => 14 - WRK.indexOf(c), x = v(hd[0]), y = v(hd[1]);
+  let n = 0;
+  for (let top = 5; top <= 14; top++) {
+    const has = (z) => (z >= top - 4 && z <= top) || (z === 14 && top === 5);
+    if (has(x) && has(y)) n++;
+  }
+  return n;
+}
+function whyFacts(hd, S) {
+  const a = WRK.indexOf(hd[0]), b = WRK.indexOf(hd[1]), out = [];
+  if (hd.length === 2) {
+    if (a === 0) out.push('AA is the best starting hand: no overcard can come. Only a set, two pair or a board full of draws beats it.');
+    else {
+      const pNo = wComb(50 - 4 * a, 3) / wComb(50, 3);
+      out.push(`${a} rank${a > 1 ? 's are' : ' is'} higher than your ${WRN[hd[0]]} (${WRK.slice(0, a).split('').join(' ')}): at least one of them comes on about ${Math.round((1 - pNo) * 100)}% of flops. You flop a set or better about 12% of the time (1 in 8.5).`);
+    }
+    if (a <= 1) out.push(`Holding ${hd} also blocks his ${WRN[hd[0]]}: he can have only one combo of ${hd} instead of six, and AK drops from 16 to 8 combos.`);
+  } else {
+    const s = hd[2] === 's', hi = hd[0], lo = hd[1];
+    if (hi === 'A') {
+      out.push(`Your ace blocks his aces: AA drops from 6 to 3 combos and AK from 16 to ${lo === 'K' ? 9 : 12}${s ? '. With the suit you also make the nut flush' : ''}.`);
+      if (b >= 9) out.push(`The small kicker makes wheel straights (A-2-3-4-5) and does not block the middle hands he folds: the best kind of ace to bluff with.`);
+      else if (b >= 2) {
+        const big = []; for (let i = 1; i < b && big.length < 3; i++) big.push('A' + WRK[i]);
+        out.push(`Your ${WRS[lo]} kicker loses to every bigger ace he holds (${big.join(', ')}${b > 4 ? ' and more' : ''}): when you both pair the ace, he wins.`);
+      }
+    } else {
+      const dom = [];
+      for (let i = 0; i < b; i++) if (WRK[i] !== hi) dom.push(WRK[Math.min(i, a)] + WRK[Math.max(i, a)]);   // your high card + a better kicker
+      for (let i = 0; i < a; i++) dom.push(WRK[i] + lo);                                                     // your low card + a higher card
+      const L = [...new Set(dom)].sort((p, q) => (WRK.indexOf(p[0]) - WRK.indexOf(q[0])) || (WRK.indexOf(p[1]) - WRK.indexOf(q[1])));
+      if (L.length && (a <= 3 || !s)) out.push(`Hands that dominate ${hd} (they share a card and have a better kicker): ${L.slice(0, 4).join(', ')}${L.length > 4 ? ` and ${L.length - 4} more` : ''}.`);
+      if (hi === 'K') out.push(`Your king blocks his kings: KK drops from 6 to 3 combos and AK from 16 to 12.`);
+      const n = wStraights(hd);
+      if (n) out.push(`${hd} can make ${n} different straight${n > 1 ? 's' : ''}${s ? ', and flushes: you flop a flush draw or better about 1 time in 9' : ''}${b - a === 1 && n >= 3 ? ' — connected cards realise their equity well' : ''}.`);
+      else if (s) out.push(`${hd} makes no straight using both cards; its value after the flop is mostly the flush (a draw or better about 1 flop in 9).`);
+      else out.push(`${hd} has no straight using both cards and no flush: after the flop it mostly needs to pair, which is why offsuit gapped hands fold so often.`);
+    }
+  }
+  const x = S && S.h && S.h[hd];
+  if (x && x[7] != null && x[7] > 0) out.push(`Your two cards remove about ${x[7]}% of the hands he continues with.`);
+  return out;
+}
+function whyMain(r, k) {   // main chart action of hand index k: [name, %] or null when the hand is not in range
+  const xr = r && r.h[k];
+  if (!xr || xr.length < 2 || !(xr[0] > 0)) return null;
+  let bi = 0; r.acts.forEach((a, i) => { if (xr[i + 1] > xr[bi + 1]) bi = i; });
+  return [r.acts[bi], xr[bi + 1]];
+}
+function whyBorder(hd, r, type) {
+  if (!r) return '';
+  const a = WRK.indexOf(hd[0]), b = WRK.indexOf(hd[1]);
+  let lo = null, hi = null;
+  if (hd.length === 2) { if (a < 12) lo = WRK[a + 1].repeat(2); if (a > 0) hi = WRK[a - 1].repeat(2); }
+  else { if (b < 12) lo = hd[0] + WRK[b + 1] + hd[2]; if (b - 1 > a) hi = hd[0] + WRK[b - 1] + hd[2]; }
+  const me = whyMain(r, RD.hands.indexOf(hd));
+  const one = (z) => { if (!z) return null; const m = whyMain(r, RD.hands.indexOf(z)); return { z, m, t: m ? whyChart(r, r.h[RD.hands.indexOf(z)], type) : '<span class="muted">not in range</span>' }; };
+  const L = one(lo), U = one(hi);
+  if (!L && !U) return '';
+  const nm = (m) => m ? whyActName(m[0], type).toLowerCase() : 'not in range';
+  let tail = '';
+  if (me) {
+    const act = nm(me), lch = L && (!L.m || L.m[0] !== me[0]), uch = U && (!U.m || U.m[0] !== me[0]);
+    if (lch && uch) tail = ` ${esc(hd)} is a small island: the hands on both sides play differently, so this ${act} is a specific choice (blockers, playability), not just strength.`;
+    else if (lch) tail = ` ${esc(hd)} is the last ${act} of this kind: one step weaker, the answer becomes ${nm(L.m)}.`;
+    else if (uch) tail = ` ${esc(hd)} is the first ${act} of this kind: one step stronger, the answer becomes ${nm(U.m)}.`;
+    else tail = ` ${esc(hd)} sits in the middle of the ${act} block for this kind of hand.`;
+  }
+  return `<b>Border check.</b> ${L ? `One step weaker, <span class="hk">${esc(L.z)}</span>: ${L.t}.` : ''} ${U ? `One step stronger, <span class="hk">${esc(U.z)}</span>: ${U.t}.` : ''}${tail}`;
+}
 function whyKey(e, S, x, hd, r, xr) {
   const type = e.type, role = x[8];
   let ctx = '';
-  if (role === 'V' || role === 'B') {
+  if (isJC(type)) { const P0 = WHYT.play; return P0[`${type}.${role}`] ? `${type}.${role}` : null; }   // v1.23.0
+  if (role === 'V' || role === 'B' || role === 'S') {
     let fj = 0, fr = 0; if (r && xr) r.acts.forEach((a, i) => { if (a === 'allin') fj = xr[i + 1] || 0; if (a === 'raise') fr = xr[i + 1] || 0; });
     ctx = fj > fr ? 'jam' : fr > fj ? 'raise' : (x[3] != null && (x[2] == null || x[3] >= x[2])) ? 'jam' : 'raise';
     if (ctx === 'raise' && x[2] == null && x[3] != null) ctx = 'jam';
@@ -1997,9 +2121,10 @@ function whyKey(e, S, x, hd, r, xr) {
   return Object.keys(P).find(k => k.startsWith(k2 + '.')) || null;
 }
 function whyFill(t, S, x) {
-  const V = { v: POS_LABEL[S.v] || String(S.v || '').toUpperCase(), pot: S.pot, call: S.call, need: S.need, spr: S.spr, fe: S.fe, fe3: S.fe3, jp: S.jp, wake: S.wake, sqz: S.sqz, o: S.o, t3: S.t3, t: S.t,
+  const V = { v: POS_LABEL[S.v] || String(S.v || '').toUpperCase(), pot: S.pot, call: S.call, need: S.need, spr: S.spr, fe: S.fe, fe3: S.fe3, jp: S.jp, wake: S.wake, sqz: S.sqz, o: wR(S.o), t3: wR(S.t3), t: wR(S.t), be3: S.be3, bej: S.bej, vr: S.vrange,
     eq: x[0], evc: wNum(x[1], 1), evr: wNum(x[2], 1), evj: wNum(x[3], 1), fej: x[4], eqc: x[5], fer: x[6], blk: x[7] == null ? null : Math.max(0, x[7]) };
-  return esc(String(t || '')).replace(/\{(\w+)\}/g, (m, k) => V[k] == null ? '—' : String(V[k]));
+  return esc(String(t || '')).replace(/\{(\w+)\}/g, (m, k) => V[k] == null ? '—' : String(V[k]))
+    .replace(/,?\s*(?:call|3-bet|4-bet|jam|open|limp)\s+—bb/gi, '').replace(/\(\s*,\s*/g, '(').replace(/^\s*,\s*/, '');   // v1.22.0: options missing in this spot
 }
 // key hands of the spot: best value + value border, trap, mix, best call + call border, best bluff, best fold (+ the current hand)
 function whyKeyHands(S, cur) {
@@ -2010,7 +2135,7 @@ function whyKeyHands(S, cur) {
   const f = (r) => by[r] || [];
   add(f('V')[0]); add(f('V')[f('V').length - 1]); add(f('T')[0]); add(f('M')[0]);
   add(f('C')[0]); add(f('C')[f('C').length - 1]);
-  add(f('B').slice().sort((p, q) => (q[1][7] || 0) - (p[1][7] || 0))[0]); add(f('F')[0]);
+  add(f('B').slice().sort((p, q) => (q[1][7] || 0) - (p[1][7] || 0))[0]); add(f('S')[0]); add(f('S')[f('S').length - 1]); add(f('F')[0]);
   const L = [...out].filter(hd => hd !== cur).slice(0, 8);
   if (cur && S.h[cur]) L.push(cur);
   return L.sort((p, q) => S.h[q][0] - S.h[p][0]);
@@ -2018,38 +2143,43 @@ function whyKeyHands(S, cur) {
 function whyPanel(e, k0, opts = {}) {
   const S = whyOf(e); if (!S) return null;
   const r = rdOf(e), type = e.type, V = POS_LABEL[S.v] || S.v;
-  const sub = type === 'vsrfi' ? `vs ${V} open to ${S.o}bb` : `you opened ${S.o}bb · ${V} 3-bets to ${S.t3}bb`;
+  const sub = spotSub(type, V, S);   // v1.23.0
   const el = h(`<div class="card why${opts.lb ? ' whylb' : ''}${store.get('whyc', false) && !opts.lb ? ' closed' : ''}">
     <div class="why-h"><b>Why?</b><span class="muted">${esc(POS_LABEL[e.pos])} · ${e.stack}bb · ${esc(sub)}</span><button class="mini wtog"></button></div>
     <div class="why-body"></div><div class="why-tab"></div><div class="why-foot"></div></div>`);
   const tog = $('.wtog', el), setTog = () => { tog.textContent = el.classList.contains('closed') ? 'Show' : 'Hide'; };
   $('.why-h', el).onclick = () => { el.classList.toggle('closed'); setTog(); if (!opts.lb) store.set('whyc', el.classList.contains('closed')); };
   setTog();
-  const raiseLab = type === 'vsrfi' ? '3-bet' : '4-bet';
+  const raiseLab = type === 'rfi' ? 'open' : type === 'vsrfi' ? '3-bet' : '4-bet';
   const show = (k) => {
     const hd = RD.hands[k], x = S.h[hd], xr = r && r.h[k];
     const body = $('.why-body', el); body.innerHTML = '';
     if (!x) {
-      body.append(h(`<h3 class="why-t">${esc(hd)}</h3><p class="muted">${type === 'vs3bet' ? `${esc(hd)} is not in your opening range here, so it never faces this 3-bet.` : `${esc(hd)} does not reach this spot.`} Tap another hand.</p>`));
+      body.append(h(`<h3 class="why-t">${esc(hd)}</h3><p class="muted">${type === 'vs3bet' || type === 'vsallin' ? `${esc(hd)} is not in your opening range here, so it never faces this ${type === 'vsallin' ? 'jam' : '3-bet'}.` : `${esc(hd)} does not reach this spot.`} Tap another hand.</p>`));
     } else {
       const key = whyKey(e, S, x, hd, r, xr), P = key ? WHYT.play[key] : null;
       const note = (WHYT.hand || {})[whyHandType(hd)], flag = x[8] === 'T' ? '' : (WHYT.flag || {})[x[9]];   // a trap is by definition what the quick model cannot see
-      body.append(h(`<div class="why-t"><span class="wh">${esc(hd)}</span> <span class="wrole r${x[8]}">${WROLE[x[8]] || x[8]}</span> <span class="muted">Chart: ${whyChart(r, xr, type)}</span></div>`));
+      body.append(h(`<div class="why-t"><span class="wh">${esc(hd)}</span> <span class="wrole r${x[8]}">${wRole(x[8], type)}</span> <span class="muted">Chart: ${whyChart(r, xr, type)}</span></div>`));
       if (P) body.append(h(`<div><p class="why-q">${esc(P.title)}</p><p>${whyFill(P.text, S, x)}</p></div>`));
-      body.append(h(`<div class="stats wnums"><span class="stat">Equity vs his range <b>${x[0]}%</b></span><span class="stat">Need to call <b>${S.need}%</b></span>${x[1] != null ? `<span class="stat">EV call <b>${wNum(x[1], 1)}</b></span>` : ''}${x[2] != null ? `<span class="stat">EV ${raiseLab} <b>${wNum(x[2], 1)}</b></span>` : ''}${x[3] != null ? `<span class="stat">EV jam <b>${wNum(x[3], 1)}</b></span>` : ''}</div>`));
-      if (note) body.append(h(`<p class="why-note">${esc(note)}</p>`));
+      const gt = whyGrp(type, x[8], hd);   // v1.22.0: why THIS kind of hand takes this role + facts of this hand only + border check
+      if (gt) body.append(h(`<p class="why-grp"><b>${esc(BDGL[bdGroup(hd)] || '')}.</b> ${whyFill(gt.replace(/\{rz\}/g, raiseLab), S, x)}</p>`));
+      const fx = whyFacts(hd, S); if (fx.length) body.append(h(`<ul class="why-facts">${fx.map(z => `<li>${esc(z)}</li>`).join('')}</ul>`));
+      const nb = whyBorder(hd, r, type); if (nb) body.append(h(`<p class="why-border">${nb}</p>`));
+      if (type === 'rfi') body.append(h(`<div class="stats wnums">${x[0] != null ? `<span class="stat">Equity vs the hands that play on <b>${x[0]}%</b></span>` : ''}${x[6] != null ? `<span class="stat">Everybody folds to the open <b>${x[6]}%</b></span>` : ''}${x[4] != null ? `<span class="stat">Everybody folds to a jam <b>${x[4]}%</b></span>` : ''}${x[2] != null ? `<span class="stat">EV open <b>${wNum(x[2], 1)}</b></span>` : ''}${x[3] != null ? `<span class="stat">EV jam <b>${wNum(x[3], 1)}</b></span>` : ''}</div>`));   // v1.23.0
+      else body.append(h(`<div class="stats wnums"><span class="stat">Equity vs his ${isJC(type) ? 'jam ' : ''}range <b>${x[0] == null ? '—' : x[0] + '%'}</b></span><span class="stat">Need to call <b>${S.need}%</b></span>${x[1] != null ? `<span class="stat">EV call <b>${wNum(x[1], 1)}</b></span>` : ''}${x[2] != null ? `<span class="stat">EV ${raiseLab} <b>${wNum(x[2], 1)}</b></span>` : ''}${x[3] != null ? `<span class="stat">EV jam <b>${wNum(x[3], 1)}</b></span>` : ''}</div>`));
+      if (note && !gt) body.append(h(`<p class="why-note">${esc(note)}</p>`));
       if (flag) body.append(h(`<p class="why-flag f${x[9]}">${esc(flag)}</p>`));
       if (P && P.rules && P.rules.length) body.append(rulesBox(P.rules));
     }
     // key hands table
     const L = whyKeyHands(S, x ? hd : null), tb = $('.why-tab', el); tb.innerHTML = '';
-    const hasR = L.some(z => S.h[z][2] != null), hasJ = L.some(z => S.h[z][3] != null);
-    const t = h(`<div><p class="why-sub">Key hands in this spot <span class="muted">(tap one)</span></p><div class="wscroll"><table class="hist wtab"><thead><tr><th>Hand</th><th>Chart</th><th>Eq</th><th>EV call</th>${hasR ? `<th>EV ${raiseLab}</th>` : ''}${hasJ ? '<th>EV jam</th>' : ''}<th>Role</th></tr></thead><tbody></tbody></table></div>
-      <p class="muted wfn">EV in big blinds vs folding (= 0). The call EV is an estimate (play after the flop is not simulated). * = the quick model prefers another action: follow the chart.</p></div>`);
+    const hasR = L.some(z => S.h[z][2] != null), hasJ = L.some(z => S.h[z][3] != null), hasC = L.some(z => S.h[z][1] != null);   // v1.23.0: RFI has no call EV
+    const t = h(`<div><p class="why-sub">Key hands in this spot <span class="muted">(tap one)</span></p><div class="wscroll"><table class="hist wtab"><thead><tr><th>Hand</th><th>Chart</th><th>Eq</th>${hasC ? '<th>EV call</th>' : ''}${hasR ? `<th>EV ${raiseLab}</th>` : ''}${hasJ ? '<th>EV jam</th>' : ''}<th>Role</th></tr></thead><tbody></tbody></table></div>
+      <p class="muted wfn">${isJC(type) ? 'EV in big blinds vs folding (= 0). Calling an all-in has no later decisions, so the call EV is exact for his range.' : type === 'rfi' ? 'EV in big blinds vs folding (= 0). Each player behind answers with his own chart; the open EV is an estimate (play after the flop is not simulated) and limps are not priced.' : 'EV in big blinds vs folding (= 0). The call EV is an estimate (play after the flop is not simulated).'} * = the quick model prefers another action: follow the chart.</p></div>`);
     L.forEach(z => {
       const y = S.h[z], kk = RD.hands.indexOf(z), yr = r && r.h[kk];
       const ev = (v) => `<td class="${v == null ? '' : v > 0.05 ? 'evp' : v < -0.05 ? 'evn' : ''}">${wNum(v, 1)}</td>`;
-      const tr = h(`<tr class="wk${z === hd ? ' cur' : ''}"><td><b>${esc(z)}</b></td><td>${whyChart(r, yr, type)}</td><td>${y[0]}%</td>${ev(y[1])}${hasR ? ev(y[2]) : ''}${hasJ ? ev(y[3]) : ''}<td><span class="wrole r${y[8]}">${WROLE[y[8]] || y[8]}${y[9] === 'X' ? '*' : ''}</span></td></tr>`);
+      const tr = h(`<tr class="wk${z === hd ? ' cur' : ''}"><td><b>${esc(z)}</b></td><td>${whyChart(r, yr, type)}</td><td>${y[0] == null ? '—' : y[0] + '%'}</td>${hasC ? ev(y[1]) : ''}${hasR ? ev(y[2]) : ''}${hasJ ? ev(y[3]) : ''}<td><span class="wrole r${y[8]}">${wRole(y[8], type)}${y[9] === 'X' ? '*' : ''}</span></td></tr>`);
       tr.onclick = () => show(kk);
       $('tbody', t).append(tr);
     });
@@ -2058,11 +2188,20 @@ function whyPanel(e, k0, opts = {}) {
   };
   // spot facts + who calls the jam + terms
   const ft = $('.why-foot', el);
+  if (type === 'rfi') {   // v1.23.0
+    const nb = (S.behind || []).length;
+    ft.append(h(`<p>In the middle: <b>2.5bb</b> (blinds + ante) · ${nb} player${nb === 1 ? '' : 's'} still to act${S.fe3 != null ? ` · open to <b>${wR(S.o)}bb</b>: everybody folds ~<b>${S.fe3}%</b> (a pure steal needs ${S.be3}%)` : ''}${S.fe != null ? ` · jam: everybody folds ~<b>${S.fe}%</b> (a pure steal needs ${S.bej}%)` : ''}.</p>`));
+    if (S.vcall && S.vcall.length) { const vc = S.vcall, more = vc.length > 22 ? ` +${vc.length - 22} more` : ''; ft.append(h(`<p>The ${esc(POS_LABEL[S.vsrc] || S.vsrc)} calls your jam with: <span class="vc">${esc(vc.slice(0, 22).join(', '))}${more}</span> <span class="muted">(his chart vs an open-jam; the seats before him call tighter)</span></p>`)); }
+  } else if (isJC(type)) {
+    ft.append(h(`<p>Pot <b>${S.pot}bb</b> · to call <b>${S.call}bb</b> → you need <b>${S.need}%</b> equity · ${esc(V)}'s ${type === 'vsallin' ? 're-jam' : 'jam'} range: <b>${S.vrange}%</b> of hands${S.eqcall != null ? ` · your calls average <b>${S.eqcall}%</b> against it` : ''}.</p>`));
+    if (S.vjam && S.vjam.length) ft.append(h(`<p>His ${type === 'vsallin' ? 're-jam' : 'jam'} range: <span class="vc">${esc(S.vjam.join(', '))}</span> <span class="muted">(${S.vsrc === 'chart' ? 'from his own chart' : `not in your charts at this depth: the top ${S.vx}% of hands, the range that best explains your chart's calls`})</span></p>`));
+  } else
   ft.append(h(`<p>Pot <b>${S.pot}bb</b> · to call <b>${S.call}bb</b> → you need <b>${S.need}%</b> equity · SPR after a call <b>${S.spr}</b> · ${esc(V)}'s range: <b>${S.vrange}%</b> of hands${S.sqz ? ` · someone behind squeezes ~<b>${S.sqz}%</b>` : ''}${S.fe != null ? ` · he folds ~<b>${S.fe}%</b> to a jam` : ''}${S.fe3 != null ? ` · ~<b>${S.fe3}%</b> to a ${raiseLab} to ${S.t}bb` : ''}.</p>`));
-  if (S.vcall && S.vcall.length) {
+  if (type !== 'rfi' && !isJC(type) && S.vcall && S.vcall.length) {
     const vc = S.vcall, more = vc.length > 22 ? ` +${vc.length - 22} more` : '';
     ft.append(h(`<p>He calls your jam with: <span class="vc">${esc(vc.slice(0, 22).join(', '))}${more}</span> <span class="muted">(${S.vsrc === 'chart' ? 'his chart vs an all-in' : `hands with at least ${S.jp}% equity vs your jam range`})</span></p>`));
   }
+  if (S.approx && S.approx.length) ft.append(h(`<p class="muted" style="font-size:12px">Not every chart exists at ${e.stack}bb, so this model uses the nearest depth for: ${esc(S.approx.join(', '))}.</p>`));   // v1.23.0
   const C = WHYT.concept || {}, cl = { fe: 'Fold equity', price: 'Price', blk: 'Blockers', spr: 'SPR', squeeze: 'Squeeze' };
   const terms = Object.keys(C).filter(k => C[k]);
   if (terms.length) ft.append(h(`<details class="why-terms"><summary>Terms</summary>${terms.map(k => `<p><b>${esc(cl[k] || k)}.</b> ${esc(C[k].replace(/^[^:]+:\s*/, ''))}</p>`).join('')}</details>`));
@@ -2077,6 +2216,152 @@ function whyGridLink(g, panel) {
   const mark = (k) => { cells.forEach(c => c.classList.remove('sel')); if (cells[k]) cells[k].classList.add('sel'); };
   cells.forEach((c, k) => { c.style.cursor = 'pointer'; c.onclick = () => { panel.classList.remove('closed'); panel.show(k); mark(k); const b = panel.getBoundingClientRect(); if (b.top < 60 || b.top > window.innerHeight - 120) panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
   const prev = panel.onPick; panel.onPick = (k, quiet) => { mark(k); if (prev) prev(k, quiet); };
+}
+
+// ================= v1.20.0 (COLA 34): 'Range breakdown' — the whole range by action (Fold / Call / 3-bet / Jam) with coach texts =================
+// data: breakdown.json (fase19/_groups.py) -> BD[file]; range_texts.json (fase19/_texts_*.py) -> BDT {fam:[...], gen:{vsrfi, vs3bet}}
+const BDA = ['fold', 'call', 'raise', 'jam'];                                   // display order
+const BDACT = { jam: 'allin', raise: 'raise', call: 'call', fold: 'fold' };      // breakdown action -> chart action (colours)
+const BDGL = { pbig: 'Big pairs (QQ+)', pmid: 'Middle pairs (77-JJ)', psml: 'Small pairs (22-66)', asbig: 'Big suited aces (ATs+)', asmid: 'Middle suited aces (A6s-A9s)',
+  aswh: 'Wheel suited aces (A2s-A5s)', aobig: 'Big offsuit aces (ATo+)', aowk: 'Weak offsuit aces (A2o-A9o)', bws: 'Suited broadways (KQs-JTs)', bwo: 'Offsuit broadways (KQo-JTo)',
+  ks: 'Suited kings (K2s-K9s)', qjs: 'Suited queens and jacks', sc: 'Suited connectors and gappers', sx: 'Other weak suited hands', kqjo: 'Offsuit Kx, Qx, Jx (K9o and below)',
+  oc: 'Offsuit connectors (T9o-43o)', ox: 'Offsuit trash' };
+const bdOf = (e) => (BD && e && WHYTYPES.includes(e.type) && BD[e.file]) || null;
+function bdName(a, type) { return a === 'raise' ? (type === 'rfi' ? 'Open' : type === 'vsrfi' ? '3-bet' : '4-bet') : a === 'jam' ? 'Jam' : a === 'call' ? (type === 'rfi' ? 'Limp' : 'Call') : 'Fold'; }
+// v1.23.0: one line that says what the spot is, for every type with panels
+function spotSub(type, V, S) {
+  if (type === 'vsrfi') return `vs ${V} open${S && S.o ? ' to ' + wR(S.o) + 'bb' : ''}`;
+  if (type === 'vs3bet') return `you opened${S && S.o ? ' ' + wR(S.o) + 'bb' : ''} · ${V} 3-bets${S && S.t3 ? ' to ' + wR(S.t3) + 'bb' : ''}`;
+  if (type === 'rfi') return `first in${S && S.o ? ' · open to ' + wR(S.o) + 'bb' : ''}`;
+  if (type === 'vsopenjam') return `${V} open-jams`;
+  if (type === 'vsallin') return `you opened${S && S.o ? ' ' + wR(S.o) + 'bb' : ''} · ${V} jams`;
+  return '';
+}
+function bdGroup(hd) {   // same families as fase19/_groups.py
+  const R = 'AKQJT98765432', a = R.indexOf(hd[0]), b = R.indexOf(hd[1]);
+  if (hd.length === 2) return a <= 2 ? 'pbig' : a <= 7 ? 'pmid' : 'psml';
+  const s = hd[2] === 's';
+  if (hd[0] === 'A') return s ? (b <= 4 ? 'asbig' : b <= 8 ? 'asmid' : 'aswh') : (b <= 4 ? 'aobig' : 'aowk');
+  if (a <= 3 && b <= 4) return s ? 'bws' : 'bwo';
+  if (s) { if (hd[0] === 'K') return 'ks'; if ('QJ'.includes(hd[0])) return 'qjs'; return a >= 4 && b - a <= 3 ? 'sc' : 'sx'; }
+  if ('KQJ'.includes(hd[0])) return 'kqjo';
+  return a >= 4 && b - a <= 2 ? 'oc' : 'ox';
+}
+function bdFam(B) { const F = (BDT && BDT.fam) || []; return F.find(f => f.type === B.type && f.pos === B.pos && f.stacks.includes(B.stack) && f.vs.includes(B.vs)) || null; }
+function bdCond(c, B) { return c.split(';').every(p => { const [k, v] = p.split('='); const L = String(v || '').split(','); return k === 'vs' ? L.includes(B.vs) : k === 'st' ? L.includes(String(B.stack)) : true; }); }
+const BDTOK = /(^|[^A-Za-z0-9])([AKQJT2-9]{2}[so]?\+?(?:-[AKQJT2-9]{2}[so]?)?)(?=$|[^A-Za-z0-9])/g;
+function bdFill(t, B, S) {
+  if (!t) return '';
+  t = String(t).replace(/\[\[([^|\]]+)\|([^\]]*)\]\]/g, (m, c, x) => bdCond(c, B) ? x : '');   // segments for this villain / stack only
+  const V = { V: POS_LABEL[B.vs] || String(B.vs || '').toUpperCase(), stack: B.stack };
+  if (S) Object.assign(V, { o: wR(S.o), need: S.need, spr: S.spr, vr: S.vrange, fe: S.fe, fe3: S.fe3, t: wR(S.t), be3: S.be3, bej: S.bej, eqc: S.eqcall });   // v1.23.0: + be3 bej eqc
+  t = esc(t).replace(/\{(pct\.)?(\w+)\}/g, (m, p, k) => { const v = p ? (B.pct && B.pct[k] != null ? Math.round(B.pct[k]) : null) : V[k]; return v == null ? '—' : String(v); });
+  t = t.replace(BDTOK, (m, pre, hd) => `${pre}<span class="hk">${hd}</span>`);
+  return t.replace(/\^([^^]*)\^/g, '$1').replace(/\s+([,.])/g, '$1');
+}
+function bdMixTxt(m, type) {   // {jam: 90, call: 10} -> "Jam 90 · Call 10"
+  return Object.entries(m || {}).filter(z => z[1] >= 10).sort((p, q) => q[1] - p[1]).map(([a, v]) => `${bdName(a, type)} ${v}`).join(' · ') || '—';
+}
+function bdPanel(e, k0, opts = {}) {
+  if (!bdOf(e) || !RD) return null;
+  const el = h(`<div class="card rbd${opts.lb ? ' bdlb' : ''}${store.get('bdc', false) && !opts.lb ? ' closed' : ''}">
+    <div class="bd-h"><b>Range breakdown</b><span class="muted bd-sub"></span><button class="mini bdtog"></button></div><div class="bd-body"></div></div>`);
+  const tog = $('.bdtog', el), setTog = () => { tog.textContent = el.classList.contains('closed') ? 'Show' : 'Hide'; };
+  $('.bd-h', el).onclick = (ev) => { if (ev.target.closest('.bd-body')) return; el.classList.toggle('closed'); setTog(); if (!opts.lb) store.set('bdc', el.classList.contains('closed')); };
+  setTog();
+  let extGrid = null, hl = null;
+  const hand = k0 != null && k0 >= 0 ? RD.hands[k0] : null;
+  const render = (file) => {
+    const B = BD[file], S = WHY && WHY[file], r = RDF[file], type = B.type, V = POS_LABEL[B.vs] || B.vs;
+    const fam = bdFam(B), gen = (BDT && BDT.gen && BDT.gen[type]) || {}, own = file !== e.file || opts.grid;
+    $('.bd-sub', el).textContent = `${POS_LABEL[B.pos]} · ${B.stack}bb · ${spotSub(type, V, S)}`;   // v1.23.0
+    const body = $('.bd-body', el); body.innerHTML = ''; hl = null;
+    if (file !== e.file) {
+      const bk = h(type === 'rfi' ? `<div class="bdnote">Showing <b>${esc(POS_LABEL[B.pos])} ${B.stack}bb</b> — your spot is ${esc(POS_LABEL[e.pos])} ${e.stack}bb. <button class="mini">Back to your spot</button></div>`
+        : `<div class="bdnote">Showing <b>${B.stack}bb vs ${esc(V)}</b> — your spot is ${e.stack}bb vs ${esc(POS_LABEL[e.vs] || e.vs)}. <button class="mini">Back to your spot</button></div>`);
+      $('button', bk).onclick = () => render(e.file); body.append(bk);
+    }
+    if (fam) body.append(h(`<h3 class="bd-t">${esc(fam.title)}</h3>`));
+    body.append(h(`<p class="bd-idea">${bdFill((fam && fam.idea) || gen.idea, B, S)}</p>`));
+    // the whole range as one bar
+    const acts = BDA.filter(a => B.acts.includes(a) && (B.pct[a] || 0) >= 0.5);
+    body.append(h(`<div class="bdbar">${acts.map(a => `<i style="width:${B.pct[a]}%;background:${LCOL[BDACT[a]]}">${B.pct[a] >= 16 ? `${bdName(a, type)} ${Math.round(B.pct[a])}%` : B.pct[a] >= 5 ? `${Math.round(B.pct[a])}%` : ''}</i>`).join('')}</div>`));
+    if (S && type === 'rfi') body.append(h(`<p class="bd-facts">${(S.behind || []).length} player${(S.behind || []).length === 1 ? '' : 's'} still to act · 2.5bb in the middle${S.fe3 != null ? ` · everybody folds ~<b>${S.fe3}%</b> to an open to ${wR(S.o)}bb` : ''}${S.fe != null ? ` · ~<b>${S.fe}%</b> to a jam` : ''}</p>`));   // v1.23.0
+    else if (S && isJC(type)) body.append(h(`<p class="bd-facts">To call you need <b>${S.need}%</b> equity · his ${type === 'vsallin' ? 're-jam' : 'jam'} range: <b>${S.vrange}%</b> of hands${S.vsrc === 'implied' ? ` <span class="muted">(estimated: top ${S.vx}%)</span>` : ''}${S.eqcall != null ? ` · your calls average <b>${S.eqcall}%</b>` : ''}</p>`));
+    else if (S) body.append(h(`<p class="bd-facts">To call you need <b>${S.need}%</b> equity · his range: <b>${S.vrange}%</b> of hands · SPR after a call <b>${S.spr}</b>${S.fe != null ? ` · he folds ~<b>${S.fe}%</b> to a jam` : ''}</p>`));
+    // your hand
+    let myA = null;
+    if (hand && file === e.file && r) { const x = r.h[RD.hands.indexOf(hand)]; if (x && x.length > 1 && x[0] > 0) { let best = -1; r.acts.forEach((a, i) => { if (x[i + 1] > best) { best = x[i + 1]; myA = a === 'allin' ? 'jam' : a; } }); } }
+    // grid (own grid when looking at another spot or when there is no grid around)
+    let grid = extGrid && !own ? extGrid : null;
+    if (own && r) { grid = miniGrid(r, file === e.file && hand ? RD.hands.indexOf(hand) : -1); grid.classList.add('bdgrid'); }
+    acts.forEach(a => {
+      const T = (fam && fam.blocks && fam.blocks[a]) || gen[a] || {}, av = B.avg && B.avg[a];
+      const col = LCOL[BDACT[a]], rng = (B.r[a] || []).join(', ');
+      const blk = h(`<div class="bdblk" style="--c:${col}"><div class="bdbh"><span class="bdn">${bdName(a, type)}</span><b>${Math.round(B.pct[a])}%</b><span class="muted">of the hands</span>${myA === a ? `<span class="bdme">${esc(hand)} is here</span>` : ''}${grid ? '<button class="mini bdshow">Show in grid</button>' : ''}</div></div>`);
+      blk.append(h(`<p class="bdr"><span class="lab">Mostly</span> ${rng ? `<span class="hk">${esc(rng)}</span>` : '<span class="muted">no hand plays it most of the time — only as a mix</span>'}</p>`));
+      const mx = (B.mx && B.mx[a]) || [];
+      if (mx.length) blk.append(h(`<p class="bdr"><span class="lab">Sometimes</span> ${mx.slice(0, 12).map(([hd, p]) => `<span class="hk">${esc(hd)}</span> ${p}%`).join(', ')}${mx.length > 12 ? ' …' : ''}</p>`));
+      const gs = (B.top[a] || []).map(g => { const m = B.g[g]; return m ? `<span class="bdchip" title="${esc(bdMixTxt(m[1], type))}">${esc(BDGL[g] || g)} <b>${m[1][a] || 0}%</b></span>` : ''; }).join('');
+      if (gs) blk.append(h(`<div class="bdgs"><span class="lab">Groups</span> ${gs}</div>`));
+      if (av) {
+        const L = av[0] == null ? [] : [`avg equity ${type === 'rfi' ? 'vs the hands that play on' : 'vs his range'} <b>${av[0]}%</b>`];
+        if (av[1] != null && a !== 'fold') L.push(`EV ≈ <b>${av[1] > 0 ? '+' : ''}${av[1]}bb</b>`);
+        if (a === 'jam' && av[2] != null) L.push(`${type === 'rfi' ? 'everybody folds' : 'he folds'} ~<b>${av[2]}%</b> to it`);
+        if ((a === 'jam' || a === 'raise') && av[3]) L.push(`your cards remove ~<b>${av[3]}%</b> of his calls`);
+        if (L.length) blk.append(h(`<p class="bdavg">${L.join(' · ')}</p>`));
+      }
+      const tx = h('<div class="bdt"></div>');
+      if (T.why) tx.append(h(`<p><b>Why these hands.</b> ${bdFill(T.why, B, S)}</p>`));
+      if (T.look) tx.append(h(`<p><b>What you want.</b> ${bdFill(T.look, B, S)}</p>`));
+      if (T.mix) { const mt = bdFill(T.mix, B, S); if (mt.trim()) tx.append(h(`<p><b>Mixes.</b> ${mt}</p>`)); }
+      if (T.err) tx.append(h(`<p class="bderr"><b>Common mistake.</b> ${bdFill(T.err, B, S)}</p>`));
+      blk.append(tx);
+      const sb = $('.bdshow', blk);
+      if (sb && r) sb.onclick = (ev) => {
+        ev.stopPropagation(); const on = hl !== a; hl = on ? a : null;
+        el.querySelectorAll('.bdshow').forEach(b => b.classList.toggle('on', false)); if (on) sb.classList.add('on');
+        const j = r.acts.indexOf(BDACT[a]); const cells = [...grid.querySelectorAll('.mc')];
+        cells.forEach((c, kk) => { const x = r.h[kk]; c.classList.toggle('dim', on && !(x && x.length > 1 && x[0] > 0 && x[j + 1] >= 15)); });
+        if (!own) { const b = grid.getBoundingClientRect(); if (on && (b.top > window.innerHeight - 80 || b.bottom < 60)) grid.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      };
+      body.append(blk);
+    });
+    if (own && grid) { const gw = h('<div class="bdgw"><p class="muted" style="font-size:12px;margin:8px 0 4px">This range (tap "Show in grid" on an action)</p></div>'); gw.append(grid); body.append(gw); }
+    if (hand && file === e.file) { const g = bdGroup(hand), m = B.g[g]; if (m) body.append(h(`<p class="bd-my"><span class="hk">${esc(hand)}</span> belongs to <b>${esc(BDGL[g])}</b>: here that group plays ${esc(bdMixTxt(m[1], type))} (% of its combos).</p>`)); }
+    // what changes with the stack
+    const st = h(`<div class="bdsec"><p class="bd-s">What changes with the stack</p><div class="bdsw"></div></div>`), sw = $('.bdsw', st);
+    (B.stk || []).forEach(([s, f, p]) => {
+      const c = h(`<button class="chip small${f === file ? ' on' : ''}">${s}bb<small>${BDA.filter(a => p[a] != null && p[a] >= 1).map(a => `${bdName(a, type)[0]}${p[a]}`).join(' ')}</small></button>`);
+      c.onclick = () => { if (f !== file) render(f); }; sw.append(c);
+    });
+    const shifts = (L, s2) => L && L.length ? `<p class="bdshift"><b>${B.stack}bb → ${s2}bb:</b></p><ul class="bdsl">${L.map(([g, m1, m2]) => `<li>${esc(BDGL[g] || g)}: ${esc(bdMixTxt(m1, type))} → <b>${esc(bdMixTxt(m2, type))}</b></li>`).join('')}</ul>` : '';
+    const sh = shifts(B.up, B.ups) + shifts(B.dn, B.dns);
+    st.append(h(`<div>${sh || '<p class="muted" style="font-size:13px">No group changes by 20 points or more versus the neighbouring stacks.</p>'}</div>`));
+    if (fam && fam.stack) st.append(h(`<p class="bdt1">${bdFill(fam.stack, B, S)}</p>`));
+    body.append(st);
+    // and against other openers / 3-bettors
+    if (B.riv && B.riv.length) {
+      const rv = h(`<div class="bdsec"><p class="bd-s">${{ vsrfi: 'Against other openers', vs3bet: 'Against other 3-bettors', rfi: 'From the other seats', vsopenjam: 'Against other jammers', vsallin: 'Against other re-jammers' }[type] || 'Other spots'} (${B.stack}bb)</p><div class="bdsw"></div></div>`), rw = $('.bdsw', rv);
+      [[type === 'rfi' ? B.pos : B.vs, file, Object.fromEntries(Object.entries(B.pct).map(([a, v]) => [a, Math.round(v)]))], ...B.riv].sort((p, q) => POS.indexOf(p[0]) - POS.indexOf(q[0])).forEach(([v, f, p]) => {
+        const c = h(`<button class="chip small${f === file ? ' on' : ''}">${esc(POS_LABEL[v] || v)}<small>${BDA.filter(a => p[a] != null && p[a] >= 1).map(a => `${bdName(a, type)[0]}${p[a]}`).join(' ')}</small></button>`);
+        c.onclick = () => { if (f !== file) render(f); }; rw.append(c);
+      });
+      if (fam && fam.rival) rv.append(h(`<p class="bdt1">${bdFill(fam.rival, B, S)}</p>`));
+      body.append(rv);
+    }
+    if (fam) {
+      if (fam.rules && fam.rules.length) body.append(rulesBox(fam.rules.filter(c => codeInfo(c))));
+      const les = (fam.lessons || []).filter(id => FBY[id]);
+      if (les.length) { const lr = h('<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px"></div>'); les.forEach(id => lr.append(h(`<a class="btn ghost small" href="#/ficha/${encodeURIComponent(id)}">Lesson: ${esc(FBY[id].title.split(' - ')[0].slice(0, 60))}</a>`))); body.append(lr); }
+    } else body.append(h('<p class="muted bdgen">General notes for this kind of spot. Detailed coach notes for this exact spot are being added in the next updates.</p>'));
+    body.append(h('<p class="muted bdfn">% = share of the hands that reach this spot. EV in big blinds vs folding (estimate; play after the flop is not simulated). Hands in a group can split between actions: tap a group for its mix.</p>'));
+    body.querySelectorAll('.bdchip').forEach(c => c.onclick = () => { c.classList.toggle('open'); if (c.classList.contains('open')) c.setAttribute('data-m', c.title); });
+  };
+  el.linkGrid = (g) => { extGrid = g; render(e.file); };
+  el.render = render;
+  render(e.file);
+  return el;
 }
 
 // ================= AJUSTES =================
@@ -2114,6 +2399,7 @@ async function viewSettings(m) {
 // ---------- arranque ----------
 async function boot() {
   setDark(store.get('dark', false));
+  wideTop(); document.body.classList.toggle('wide', WIDE.v); $('#lb-wide').onclick = () => setWide(!WIDE.v); wideLabel($('#lb-wide'));   // v1.21.0
   $('#lb-close').onclick = () => { $('#lightbox').classList.add('hidden'); lbEntry = null; };
   $('#lb-mode').onclick = () => { LBMODE.v = LBMODE.v === 'smart' ? 'full' : 'smart'; store.set('lbmode', LBMODE.v); lbZoom = 1; paintLB(); };
   $('#m-close').onclick = closeModal;
