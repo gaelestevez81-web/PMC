@@ -15,7 +15,7 @@ const BR_QUOTE = 'Breathe. Follow the plan. Decisions come from the numbers, not
 const BR_DEF = {
   years: { 2026: { start: 100, bk: [100, 373, 686, 944, 1085, 1730, 1803, 1803, 2097, 2409, 1960, 1910],
     mtts: [0, 392, 669, 676, 636, 496, 318, 0, 95, 264, 409, null], itm: [0, 71, 110, 129, 110, 94, 46, 0, 17, 49, 56, null], ft: [0, 9, 13, 13, 16, 14, 9, 0, 4, 8, 4, null] } },
-  current: 1910, bi: { mega: 1000, high: 750, ml: 600, med: 500, small: 400 }, tab: 'dashboard', ty: null };
+  bi: { mega: 1000, high: 750, ml: 600, med: 500, small: 400 }, tab: 'dashboard', ty: null };
 const BR = Object.assign(JSON.parse(JSON.stringify(BR_DEF)), store.get('br', {}));
 const saveBR = () => store.set('br', BR);
 const brField = (n) => BR_FIELDS.find(f => n >= f[3]) || BR_FIELDS[4];
@@ -23,8 +23,8 @@ const brMoney = (v, sign) => v == null || isNaN(v) ? '–' : (sign && v > 0 ? '+
 const brPct = (v, d = 1) => v == null || isNaN(v) || !isFinite(v) ? '–' : (v * 100).toFixed(d) + '%';
 function brY(y) {
   y = String(y);
-  if (!BR.years[y]) { const prev = BR.years[String(+y - 1)]; const last = prev ? [...prev.bk].reverse().find(v => v != null) : null;
-    BR.years[y] = { start: last != null ? last : 0, bk: Array(12).fill(null), mtts: Array(12).fill(null), itm: Array(12).fill(null), ft: Array(12).fill(null) }; }
+  if (!BR.years[y]) {
+    BR.years[y] = { start: null, bk: Array(12).fill(null), mtts: Array(12).fill(null), itm: Array(12).fill(null), ft: Array(12).fill(null) }; }
   return BR.years[y];
 }
 
@@ -48,15 +48,15 @@ function brLoad() {
 
 // ---------------------------------------------------------------- one year = the STAKES sheet
 function brYear(y) {
-  const Y = brY(y);
+  const Y = brY(y), start = brStart(y);
   const M = [];
-  let prevBk = Y.start;
+  let prevBk = start;
   for (let i = 0; i < 12; i++) {
     const mk = `${y}-${String(i + 1).padStart(2, '0')}`;
     const R = { i, mk, l: BR_MN[i], bk: Y.bk[i] != null && Y.bk[i] !== '' ? +Y.bk[i] : null, prevBk };
     R.mtts = Y.mtts[i]; R.itm = Y.itm[i]; R.ft = Y.ft[i];
     R.profit = R.bk != null && prevBk != null ? R.bk - prevBk : null;
-    R.total = R.bk != null ? R.bk - Y.start : null;
+    R.total = R.bk != null ? R.bk - start : null; R.y = String(y); R.ml = BR_MN[i] + ' ' + String(y).slice(2);
     R.roi = R.bk != null && prevBk ? R.bk / prevBk - 1 : null;
     R.itmPct = R.mtts ? R.itm / R.mtts : null;
     R.ftPct = R.itm ? R.ft / R.itm : null;
@@ -68,7 +68,7 @@ function brYear(y) {
   M.forEach((R, i) => { const xs = M.slice(first < 0 ? 0 : Math.min(first, i), i + 1).map(x => x.roi).filter(v => v != null); R.avgRoi = R.roi == null ? null : xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; });
   const last = [...M].reverse().find(R => R.bk != null);
   const sum = (k) => M.reduce((s, R) => s + (+R[k] || 0), 0);
-  const S = { y, Y, M, start: Y.start, lastBk: last ? last.bk : Y.start, mtts: sum('mtts'), itm: sum('itm'), ft: sum('ft') };
+  const S = { y, Y, M, start, lastBk: last ? last.bk : start, mtts: sum('mtts'), itm: sum('itm'), ft: sum('ft') };
   const played = M.filter(R => (R.mtts || 0) > 0 && R.roi != null);
   S.avgRoiPlayed = played.length ? played.reduce((s, R) => s + R.roi, 0) / played.length : null;
   const pr = M.filter(R => R.profit != null);
@@ -76,7 +76,27 @@ function brYear(y) {
   S.worst = pr.length ? pr.reduce((a, b) => b.profit < a.profit ? b : a) : null;
   return S;
 }
-function brCurrent(S) { return BR.current != null && BR.current !== '' && String(S.y) === String(brYears().slice(-1)[0]) ? +BR.current : S.lastBk; }
+// v1.17.1: 'Current bankroll' IS the cell of the current month (today's date). Past months keep what you typed;
+// when a new month starts, the box writes into that month; on 1 January a new year starts from the last bankroll of the year before.
+const brToday = () => { const d = new Date(); return { y: String(d.getFullYear()), m: d.getMonth() }; };
+function brStart(y) {   // start of a year: typed, or (empty) the last bankroll of the year before
+  const Y = brY(y); if (Y.start != null && Y.start !== '') return +Y.start;
+  const p = String(+y - 1); return BR.years[p] ? brYear(p).lastBk : 0;
+}
+function brCurNow() {   // last bankroll typed up to today
+  const t = brToday(), ys = brYears().filter(y => y <= t.y).reverse();
+  for (const y of ys) { const Y = BR.years[y]; if (!Y) continue; for (let i = y === t.y ? t.m : 11; i >= 0; i--) if (Y.bk[i] != null && Y.bk[i] !== '') return +Y.bk[i]; }
+  return ys.length ? brStart(ys[ys.length - 1]) : 0;
+}
+function brSetCurrent(v) { const t = brToday(); brY(t.y).bk[t.m] = v; saveBR(); }
+if (BR.current != null && BR.current !== '') { const t = brToday(), Y = brY(t.y); if (Y.bk[t.m] == null || Y.bk[t.m] === '') Y.bk[t.m] = +BR.current; }
+delete BR.current; saveBR();
+// every month of the selected period: 'all' = all years, else one year
+function brMonths(per) {
+  const t = brToday();
+  const ys = per === 'all' ? brYears() : [String(per)];
+  return ys.flatMap(y => brYear(y).M.filter(R => R.y < t.y || (R.y === t.y && R.i <= t.m) || R.bk != null || R.mtts != null && R.mtts !== ''));
+}
 function brYears() { const s = new Set(Object.keys(BR.years)); s.add(String(new Date().getFullYear())); return [...s].sort(); }
 
 // ---------------------------------------------------------------- charts (SVG, hover = native title)
@@ -89,7 +109,8 @@ function brChart(series, labels, opt = {}) {
   const cw = (W - pl - pr) / n, X = (i) => pl + cw * (i + 0.5), Y = (v) => pt + (mx - v) * (Ht - pt - pb) / (mx - mn);
   const fmt = opt.fmt || (v => Math.round(v));
   const grid = [mn, 0, mx].filter((v, i, a) => a.indexOf(v) === i).map(v => `<line x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}" class="${v === 0 ? 'brzero' : 'lfgl'}"/><text x="${pl - 5}" y="${Y(v) + 4}" text-anchor="end" class="lfax">${fmt(v)}</text>`).join('');
-  const labs = labels.map((l, i) => `<text x="${X(i)}" y="${Ht - 7}" text-anchor="middle" class="lfax">${esc(l)}</text>`).join('');
+  const step = Math.ceil(n / 13);
+  const labs = labels.map((l, i) => (i % step && i !== n - 1) ? '' : `<text x="${X(i)}" y="${Ht - 7}" text-anchor="middle" class="lfax">${esc(l)}</text>`).join('');
   let marks = '';
   if (opt.bars) {
     const s = series[0], bw = Math.min(30, cw * 0.62);
@@ -123,47 +144,69 @@ async function viewBankroll(m, args) {
   if (location.hash !== tok || !body.isConnected) return;
   body.innerHTML = '';
   const ys = brYears();
-  if (!BR.ty || !ys.includes(String(BR.ty))) BR.ty = ys.includes(String(new Date().getFullYear())) ? String(new Date().getFullYear()) : ys[ys.length - 1];
-  if (!['selection', 'selling'].includes(tab) && ys.length > 1) {
-    const yr = chipRow(ys, String(BR.ty), y => y, y => { BR.ty = y; BR.tm = null; saveBR(); rerender(); });
-    yr.prepend(h('<span class="lab">Year</span>')); yr.querySelectorAll('.chip').forEach(x => x.classList.add('small')); body.append(yr);
+  if (BR.tyNow !== brToday().y) { BR.ty = brToday().y; BR.tmo = null; BR.tyNow = brToday().y; saveBR(); }   // a new year opens on itself
+  if (BR.ty !== 'all' && (!BR.ty || !ys.includes(String(BR.ty)))) BR.ty = brToday().y;
+  if (['dashboard', 'stakes'].includes(tab)) {   // v1.17.1: All time / one year (/ one month on the Dashboard)
+    const yr = chipRow(['all', ...ys], String(BR.ty), y => y === 'all' ? 'All time' : y, y => { BR.ty = y; BR.tmo = null; saveBR(); rerender(); });
+    yr.prepend(h('<span class="lab">Period</span>')); yr.querySelectorAll('.chip').forEach(x => x.classList.add('small')); body.append(yr);
+    if (tab === 'dashboard' && BR.ty !== 'all') {
+      const ms = brMonths(BR.ty).map(R => R.i);
+      if (BR.tmo != null && !ms.includes(BR.tmo)) BR.tmo = null;
+      const mr = chipRow(['y', ...ms], BR.tmo == null ? 'y' : BR.tmo, k => k === 'y' ? 'Whole year' : BR_MN[k], k => { BR.tmo = k === 'y' ? null : k; saveBR(); rerender(); });
+      mr.prepend(h('<span class="lab">Month</span>')); mr.querySelectorAll('.chip').forEach(x => x.classList.add('small')); body.append(mr);
+    }
   }
   ({ dashboard: brDash, stakes: brStakes, selection: brSelection, selling: brSelling }[tab] || brDash)(body);
 }
 function brDash(m) {
-  const S = brYear(BR.ty), cur = brCurrent(S);
-  const growth = S.start ? cur / S.start - 1 : null;
+  const cur = brCurNow(), t = brToday(), all = BR.ty === 'all', y = all ? null : String(BR.ty);
+  const mo = !all && BR.tmo != null ? brYear(y).M[BR.tmo] : null;
+  const Ms = mo ? [mo] : brMonths(all ? 'all' : y);
+  const ys = brYears();
+  const start = mo ? mo.prevBk : brStart(all ? ys[0] : y);
+  const nowIn = mo ? (mo.y === t.y && mo.i === t.m) : all || y === t.y;
+  const lastTyped = [...Ms].reverse().find(R => R.bk != null);
+  const end = nowIn ? cur : lastTyped ? lastTyped.bk : start;
+  const perLab = mo ? `${BR_MN[mo.i]} ${mo.y}` : all ? 'all time' : y;
+  const growth = start ? end / start - 1 : null;
+  const sum = k => Ms.reduce((a, R) => a + (+R[k] || 0), 0);
+  const mtts = sum('mtts'), itm = sum('itm'), ft = sum('ft');
+  const played = Ms.filter(R => (R.mtts || 0) > 0 && R.roi != null);
+  const avgRoi = played.length ? played.reduce((a, R) => a + R.roi, 0) / played.length : null;
+  const pr = Ms.filter(R => R.profit != null);
+  const best = pr.length ? pr.reduce((a, b) => b.profit > a.profit ? b : a) : null, worst = pr.length ? pr.reduce((a, b) => b.profit < a.profit ? b : a) : null;
   m.append(h(`<div class="card brquote">${esc(BR_QUOTE)}</div>`));
   const selc = brSelCounts(cur);
-  m.append(h(`<div class="card" style="margin-top:12px"><div class="lfkpi brkpi">
-    <div><b>${brMoney(cur)}</b><span>Current bankroll</span><i>Start of ${esc(S.y)}: ${brMoney(S.start)}</i></div>
-    <div><b>${brMoney(cur - S.start, true)}</b><span>Profit since the start</span><i>${growth == null ? '' : (growth >= 0 ? '+' : '') + Math.round(growth * 100) + '% growth'}</i></div>
-    <div><b>${brPct(S.avgRoiPlayed)}</b><span>Average monthly ROI</span><i>months with tournaments played</i></div>
-    <div><b>${S.best ? brMoney(S.best.profit, true) : '–'}</b><span>Best month${S.best ? ' · ' + S.best.l : ''}</span><i>Worst: ${S.worst ? brMoney(S.worst.profit, true) + ' · ' + S.worst.l : '–'}</i></div>
-    <div><b>${S.mtts.toLocaleString('en-US')}</b><span>MTTs played</span><i>year total</i></div>
-    <div><b>${brPct(S.mtts ? S.itm / S.mtts : null)}</b><span>ITM</span><i>${S.itm.toLocaleString('en-US')} cashes</i></div>
-    <div><b>${S.ft}</b><span>Final tables</span><i>${brPct(S.itm ? S.ft / S.itm : null)} of your ITM</i></div>
+  m.append(h(`<div class="card" style="margin-top:12px"><h2 style="margin-top:0">${esc(perLab[0].toUpperCase() + perLab.slice(1))}</h2><div class="lfkpi brkpi">
+    <div><b>${brMoney(end)}</b><span>${nowIn ? 'Current bankroll' : 'Bankroll at the end'}</span><i>Start of ${esc(perLab)}: ${brMoney(start)}</i></div>
+    <div><b>${brMoney(end - start, true)}</b><span>Profit in ${esc(perLab)}</span><i>${growth == null ? '' : (growth >= 0 ? '+' : '') + Math.round(growth * 100) + '% growth'}</i></div>
+    ${mo ? '' : `<div><b>${brPct(avgRoi)}</b><span>Average monthly ROI</span><i>months with tournaments played</i></div>
+    <div><b>${best ? brMoney(best.profit, true) : '–'}</b><span>Best month${best ? ' · ' + best.ml : ''}</span><i>Worst: ${worst ? brMoney(worst.profit, true) + ' · ' + worst.ml : '–'}</i></div>`}
+    <div><b>${mtts.toLocaleString('en-US')}</b><span>MTTs played</span><i>${mo ? 'this month' : all ? 'all years' : 'year total'}</i></div>
+    <div><b>${brPct(mtts ? itm / mtts : null)}</b><span>ITM</span><i>${itm.toLocaleString('en-US')} cashes</i></div>
+    <div><b>${ft}</b><span>Final tables</span><i>${brPct(itm ? ft / itm : null)} of your ITM</i></div>
     <div><b>${selc.play}</b><span>Tournaments you play without selling</span><i>${selc.sell} require selling action · <a href="#/bankroll/selection">Mtt Selection</a></i></div>
-    </div><p class="muted" style="font-size:12px;margin:8px 0 0">The last card counts the tournaments of your <a href="#/bankroll/selection">Mtt Selection</a> list with your current bankroll.</p></div>`));
-  // max buy-in by field
-  const mb = h(`<div class="card" style="margin-top:12px"><h2>Maximum buy-in you can play, by field size</h2><div class="brfields"></div>
+    </div><p class="muted" style="font-size:12px;margin:8px 0 0">The last card counts the tournaments of your <a href="#/bankroll/selection">Mtt Selection</a> list with your current bankroll (${brMoney(cur)}).</p></div>`));
+  // max buy-in by field (always with the current bankroll)
+  const mb = h(`<div class="card" style="margin-top:12px"><h2>Maximum buy-in you can play today, by field size</h2><div class="brfields"></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0">Current bankroll ÷ number of buy-ins for that field (change them in <a href="#/bankroll/stakes">STAKES</a>). ABI = average of the five.</p></div>`);
   const fs = $('.brfields', mb); let abi = 0;
   BR_FIELDS.forEach(([k, nm, pl]) => { const v = cur / BR.bi[k]; abi += v / 5; fs.append(h(`<div><span>${nm}</span><b>${brMoney(v)}</b><i>${pl} · ${BR.bi[k]} BI</i></div>`)); });
   fs.append(h(`<div class="abi"><span>ABI</span><b>${brMoney(abi)}</b><i>average</i></div>`));
   m.append(mb);
-  // charts
-  const L = S.M.map(R => R.l);
+  // charts: the months of the period (a month alone -> its year, with that month in the title)
+  const CM = mo ? brMonths(y) : Ms, L = CM.map(R => all ? R.ml : R.l);
   const grid = h('<div class="brgrid"></div>'); m.append(grid);
-  const card = (t, html, note) => grid.append(h(`<div class="card"><h3 style="margin:0 0 4px">${t}</h3>${html}${note ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${note}</p>` : ''}</div>`));
-  card('Bankroll by month', brChart([{ name: 'Bankroll', v: S.M.map(R => R.bk) }], L, { fmt: (v) => '$' + Math.round(v).toLocaleString('en-US') }));
-  card('Profit / loss by month', brChart([{ name: 'Profit', v: S.M.map(R => R.profit) }], L, { bars: true, signed: true, fmt: (v, f) => f ? brMoney(v, true) : '$' + Math.round(v) }), 'Change of your bankroll vs the month before (includes deposits, withdrawals and rakeback).');
-  card('ITM % and final-table %', brChart([{ name: 'ITM % (of MTTs)', v: S.M.map(R => R.itmPct == null ? null : R.itmPct * 100) }, { name: 'Final tables (% of ITM)', v: S.M.map(R => R.ftPct == null ? null : R.ftPct * 100) }], L, { fmt: (v) => v.toFixed(Math.abs(v) < 10 ? 1 : 0) + '%' }));
-  card('MTTs per month', brChart([{ name: 'MTTs', v: S.M.map(R => R.mtts == null ? null : +R.mtts) }], L, { bars: true }));
+  const card = (tt, html, note) => grid.append(h(`<div class="card"><h3 style="margin:0 0 4px">${tt}</h3>${html}${note ? `<p class="muted" style="font-size:12px;margin:4px 0 0">${note}</p>` : ''}</div>`));
+  const sfx = mo ? ` · ${esc(y)}` : '';
+  card('Bankroll by month' + sfx, brChart([{ name: 'Bankroll', v: CM.map(R => R.bk) }], L, { fmt: (v) => '$' + Math.round(v).toLocaleString('en-US') }));
+  card('Profit / loss by month' + sfx, brChart([{ name: 'Profit', v: CM.map(R => R.profit) }], L, { bars: true, signed: true, fmt: (v, f) => f ? brMoney(v, true) : '$' + Math.round(v) }), 'Change of your bankroll vs the month before (includes deposits, withdrawals and rakeback).');
+  card('ITM % and final-table %' + sfx, brChart([{ name: 'ITM % (of MTTs)', v: CM.map(R => R.itmPct == null ? null : R.itmPct * 100) }, { name: 'Final tables (% of ITM)', v: CM.map(R => R.ftPct == null ? null : R.ftPct * 100) }], L, { fmt: (v) => v.toFixed(Math.abs(v) < 10 ? 1 : 0) + '%' }));
+  card('MTTs per month' + sfx, brChart([{ name: 'MTTs', v: CM.map(R => R.mtts == null || R.mtts === '' ? null : +R.mtts) }], L, { bars: true }));
 }
 function brStakes(m) {
-  const S = brYear(BR.ty), Y = S.Y, cur = brCurrent(S);
-  // buy-in table (top of the STAKES sheet): buy-ins needed per field and current bankroll are typed here (v1.17: was 'Plan & settings')
+  const cur = brCurNow(), t = brToday();
+  // buy-in table (top of the STAKES sheet) + current bankroll = the cell of the current month
   const bt = h(`<div class="card"><h2>Bankroll management</h2><div class="brfields"></div>
     <div class="brform" style="margin-top:12px" id="brcur"></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0">Max buy-in = current bankroll ÷ buy-ins needed for that field. Tap a number of buy-ins to change it.</p></div>`);
@@ -172,17 +215,20 @@ function brStakes(m) {
     $('input', d).onchange = (e) => { BR.bi[k] = +e.target.value > 0 ? +e.target.value : BR_DEF.bi[k]; saveBR(); rerender(); };
     $('.brfields', bt).append(d); });
   $('.brfields', bt).append(h(`<div class="abi"><span>ABI</span><b>${brMoney(abi)}</b><i>total bankroll ${brMoney(cur)}</i></div>`));
-  const cw = h(`<label><span>Current bankroll ($)</span><input type="number" step="any" inputmode="decimal" value="${BR.current ?? ''}" placeholder="${S.lastBk}"><i>empty = last month typed below (${brMoney(S.lastBk)})</i></label>`);
-  $('input', cw).onchange = (e) => { BR.current = e.target.value === '' ? null : +e.target.value; saveBR(); rerender(); };
+  const cv = brY(t.y).bk[t.m];
+  const cw = h(`<label class="brcurbox"><span>Current bankroll ($)</span><input type="number" step="any" inputmode="decimal" value="${cv ?? ''}" placeholder="${cur}"><i>Saved as your <b>${BR_MN[t.m]} ${t.y}</b> bankroll. Update it after each session; past months stay as they are.</i></label>`);
+  $('input', cw).onchange = (e) => { brSetCurrent(e.target.value === '' ? null : +e.target.value); rerender(); };
   $('#brcur', bt).append(cw);
   m.append(bt);
+  if (BR.ty === 'all') return brStakesAll(m);
+  const S = brYear(BR.ty), Y = S.Y;
   // monthly table
   const c = h(`<div class="card" style="margin-top:12px"><h2>${esc(S.y)} by month</h2><div class="brscroll"><table class="hist brtab"><thead><tr><th></th><th>Starting</th>${BR_MN.map(x => `<th>${x}</th>`).join('')}<th>Year</th></tr></thead><tbody></tbody></table></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0">Type your bankroll at the end of each month (it includes deposits, withdrawals, rakeback and other rooms), and your MTTs, ITM and final tables, as in your Excel.</p></div>`);
   const tb = $('tbody', c);
   const inp = (val, onSet, cls = '') => { const i = h(`<input type="number" inputmode="decimal" class="brin ${cls}" value="${val == null ? '' : val}">`); i.onchange = () => { onSet(i.value === '' ? null : +i.value); saveBR(); rerender(); }; return i; };
   const row = (lab, cells, tot, cls = '') => { const tr = h(`<tr class="${cls}"><th>${lab}</th></tr>`); cells.forEach(x => { const td = h('<td></td>'); typeof x === 'string' ? td.innerHTML = x : td.append(x); tr.append(td); }); tr.append(h(`<td><b>${tot == null ? '' : tot}</b></td>`)); tb.append(tr); };
-  row('Bankroll', [inp(Y.start, v => Y.start = v ?? 0), ...S.M.map((R, i) => inp(Y.bk[i], v => Y.bk[i] = v))], brMoney(S.lastBk), 'brbk');
+  row('Bankroll', [(() => { const i = inp(Y.start, v => Y.start = v); if (Y.start == null || Y.start === '') { i.placeholder = S.start; i.title = 'empty = last bankroll of ' + (+S.y - 1); } return i; })(), ...S.M.map((R, i) => inp(Y.bk[i], v => Y.bk[i] = v))], brMoney(S.lastBk), 'brbk');
   const pc = (v, d) => v == null ? '' : `<span class="${v >= 0 ? 'brp' : 'brn'}">${d ? brPct(v) : brMoney(v, true)}</span>`;
   row('Monthly profit', ['', ...S.M.map(R => pc(R.profit))], brMoney(S.lastBk - S.start, true));
   row('Total profit', ['', ...S.M.map(R => pc(R.total))], '');
@@ -194,6 +240,21 @@ function brStakes(m) {
   row('ITM %', ['', ...S.M.map(R => R.itmPct == null ? '' : (R.itmPct * 100).toFixed(1) + '%')], S.mtts ? (100 * S.itm / S.mtts).toFixed(1) + '%' : '');
   row('Final tables', ['', ...S.M.map((R, i) => nm('ft', R, i))], S.ft);
   row('FT % (of ITM)', ['', ...S.M.map(R => R.ftPct == null ? '' : (R.ftPct * 100).toFixed(1) + '%')], S.itm ? (100 * S.ft / S.itm).toFixed(1) + '%' : '');
+  // the current month column
+  if (S.y === t.y) { const col = t.m + 2; c.querySelectorAll('tr').forEach(tr => { const x = tr.children[col]; if (x) x.classList.add('brnow'); }); }
+  m.append(c);
+  if (S.y === t.y) requestAnimationFrame(() => { const sc = $('.brscroll', c), th = c.querySelector('thead .brnow'); if (sc && th && th.offsetLeft + th.offsetWidth > sc.clientWidth) sc.scrollLeft = th.offsetLeft + th.offsetWidth - sc.clientWidth + 90; });
+}
+// All time: one row per year
+function brStakesAll(m) {
+  const ys = brYears(), rows = ys.map(y => brYear(y));
+  const c = h(`<div class="card" style="margin-top:12px"><h2>All time by year</h2><div class="brscroll"><table class="hist brtab"><thead><tr><th>Year</th><th>Start</th><th>End</th><th>Profit</th><th>Year ROI</th><th>Avg monthly ROI</th><th>MTTs</th><th>ITM</th><th>ITM %</th><th>Final tables</th><th>FT % (of ITM)</th></tr></thead><tbody></tbody></table></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Each year starts with the last bankroll of the year before (unless you typed another start in that year's STAKES). Tap a year above to edit its months.</p></div>`);
+  const tb = $('tbody', c), pc = (v, d) => v == null ? '–' : `<span class="${v >= 0 ? 'brp' : 'brn'}">${d ? brPct(v) : brMoney(v, true)}</span>`;
+  rows.forEach(S => tb.append(h(`<tr><th>${S.y}</th><td>${brMoney(S.start)}</td><td>${brMoney(S.lastBk)}</td><td>${pc(S.lastBk - S.start)}</td><td>${pc(S.start ? S.lastBk / S.start - 1 : null, 1)}</td><td>${pc(S.avgRoiPlayed, 1)}</td>
+    <td>${S.mtts.toLocaleString('en-US')}</td><td>${S.itm}</td><td>${S.mtts ? (100 * S.itm / S.mtts).toFixed(1) + '%' : '–'}</td><td>${S.ft}</td><td>${S.itm ? (100 * S.ft / S.itm).toFixed(1) + '%' : '–'}</td></tr>`)));
+  if (rows.length > 1) { const st = rows[0].start, en = brCurNow(), mt = rows.reduce((a, S) => a + S.mtts, 0), it = rows.reduce((a, S) => a + S.itm, 0), f = rows.reduce((a, S) => a + S.ft, 0);
+    tb.append(h(`<tr class="brsep"><th>All time</th><td>${brMoney(st)}</td><td>${brMoney(en)}</td><td>${pc(en - st)}</td><td>${pc(st ? en / st - 1 : null, 1)}</td><td></td><td><b>${mt.toLocaleString('en-US')}</b></td><td><b>${it}</b></td><td>${mt ? (100 * it / mt).toFixed(1) + '%' : '–'}</td><td><b>${f}</b></td><td>${it ? (100 * f / it).toFixed(1) + '%' : '–'}</td></tr>`)); }
   m.append(c);
 }
 // ================================================================ PHASE 2 (v1.12.0): Excel sheets "Mtt Selection" + "Action Selling 2"
@@ -233,8 +294,9 @@ function brSel(row, bk) {
   return { ok: true, bi, gtd, fa, avp, f, k, nbi, need, sell, pct, mu: +BR.mu[k], lvl: brLevel(bi), maxBi: bk / nbi,
     turbo: { need: need * BR.turbo, pct: pct == null ? null : pct * BR.turbo }, hyper: { need: need * BR.hyper, pct: pct == null ? null : pct * BR.hyper } };
 }
-function brCurNow() { const ys = brYears(); return brCurrent(brYear(ys[ys.length - 1])); }
 function brSelCounts(bk) { let play = 0, sell = 0; BR.sel.forEach(r => { const x = brSel(r, bk); if (x.ok) x.sell ? sell++ : play++; }); return { play, sell }; }
+// v1.17.1 colours (user 2026-12-05): green = no selling · amber = sell up to 55% · red = sell 56% or more
+const brSellCls = (p) => p == null || p <= 0 ? 'brr-ok' : p < 55.5 ? 'brr-sell' : 'brr-skip';
 function brSellFmt(p) {
   if (p == null) return '–';
   if (p >= 100) return `<span class="brn" title="you would have to sell everything">${p.toFixed(1)}% · skip</span>`;
@@ -288,6 +350,7 @@ function brSelection(m) {
       <th>Tournament</th><th class="brsort" data-s="p">Buy-in $ ${BR.ss === 'pa' ? '▲' : BR.ss === 'pd' ? '▼' : '↕'}</th><th>Guarantee $</th><th>% FA</th><th>Players</th><th class="brsort" data-s="f">Field ${BR.ss === 'fa' ? '▲' : BR.ss === 'fd' ? '▼' : '↕'}</th><th>BR needed</th><th>Sell?</th><th>Sell %</th><th>MU</th>
       <th>Turbo BR</th><th>Turbo sell</th><th>Hyper BR</th><th>Hyper sell</th><th></th></tr></thead><tbody></tbody></table></div>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"></div>
+    <p class="brlegend"><span class="brr-ok">Play it (no selling)</span><span class="brr-sell">Sell 1% – 55%</span><span class="brr-skip">Sell 56% or more</span></p>
     <p class="muted" style="font-size:12px;margin:8px 0 0"><b>Players</b> = guarantee × % FA ÷ buy-in (FA 1.2 = the prize pool usually ends 20% above the guarantee), unless you typed the real field. <b>BR needed</b> = buy-ins for that field × buy-in. <b>Sell?</b> = YES when the bankroll needed is bigger than your bankroll. Turbo and Hyper need ${BR.turbo}× and ${BR.hyper}× (bankroll and % to sell), because they are more random.</p></div>`);
   m.append(c);
   const F = { all: 'All', play: 'No selling', sell: 'Sell action' };
@@ -307,7 +370,7 @@ function brSelection(m) {
   const shown = rows.filter(({ x }) => BR.sf === 'all' || (x.ok && (BR.sf === 'sell') === x.sell));
   if (cmp) shown.sort(cmp);
   shown.forEach(({ r, i, x }) => {
-    const tr = h('<tr></tr>');
+    const tr = h(`<tr class="${!x.ok ? '' : brSellCls(x.sell ? x.pct : 0)}"></tr>`);
     const td = (v) => { const t = h('<td></td>'); typeof v === 'string' ? t.innerHTML = v : t.append(v); tr.append(t); };
     td(r.name ? `<span class="brnm" title="${esc(r.name)}">${esc(r.name)}</span>` : `<span class="muted">#${i + 1}</span>`);
     td(inp(r, 'bi')); td(inp(r, 'gtd', '')); td(inp(r, 'fa'));
@@ -342,6 +405,6 @@ function brSelling(m) {
     $('input', w).onchange = (e) => { BR[k] = +e.target.value || d; saveBR(); rerender(); }; $('#brtm', c).append(w); });
   $('thead', c).innerHTML = `<tr><th>Price $</th>${BR_FIELDS.map(([k, nm]) => `<th>${nm}<div class="muted" style="font-weight:400;font-size:11px">max ${brMoney(bk / BR.bi[k])} · MU ${BR.mu[k]}</div></th>`).join('')}</tr>`;
   const tb = $('tbody', c);
-  BR_LEVELS.forEach(A => tb.append(h(`<tr><th>${A}</th>${BR_FIELDS.map(([k]) => `<td>${brSellFmt(brSellAt(k, A, bk))}</td>`).join('')}</tr>`)));
+  BR_LEVELS.forEach(A => tb.append(h(`<tr><th>${A}</th>${BR_FIELDS.map(([k]) => { const p = brSellAt(k, A, bk); return `<td class="${brSellCls(p)}">${brSellFmt(p)}</td>`; }).join('')}</tr>`)));
 }
 

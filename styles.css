@@ -645,3 +645,16 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .stable .ptxt { color: #fff; font-weight: 800; }
 .lseat .prof { font-size: 11px; color: var(--clay); font-weight: 700; max-width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 auto; }
 @media (max-width: 600px) { .stable .sboard .pcard { min-width: 30px; height: 42px; font-size: 16px; } .stable .shand .pcard { min-width: 26px; height: 36px; font-size: 14px; } .lseat .prof { font-size: 9px; max-width: 70px; } }
+/* v1.17.1: Bankroll colours */
+.brtab td.brnow, .brtab th.brnow { background: rgba(201,161,59,.16); }
+.brtab thead th.brnow { color: var(--ink); }
+.brsel tr.brr-ok td, .brsell td.brr-ok { background: rgba(94,156,85,.20); }
+.brsel tr.brr-sell td, .brsell td.brr-sell { background: rgba(214,170,60,.22); }
+.brsel tr.brr-skip td, .brsell td.brr-skip { background: rgba(179,68,58,.24); }
+.brsel tr.brr-ok td:first-child { box-shadow: inset 4px 0 #5E9C55; }
+.brsel tr.brr-sell td:first-child { box-shadow: inset 4px 0 #C9A13B; }
+.brsel tr.brr-skip td:first-child { box-shadow: inset 4px 0 #B3443A; }
+.brlegend { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; font-size: 12px; }
+.brlegend span { padding: 3px 10px; border-radius: 999px; font-weight: 700; }
+.brlegend .brr-ok { background: rgba(94,156,85,.25); } .brlegend .brr-sell { background: rgba(214,170,60,.28); } .brlegend .brr-skip { background: rgba(179,68,58,.28); }
+.brcurbox { min-width: 260px; } .brcurbox i b { color: var(--ink); }
