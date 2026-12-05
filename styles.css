@@ -628,3 +628,20 @@ ul.kx li { margin-bottom: 8px; line-height: 1.55; }
 input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .brin { text-align: right; padding-left: 6px; padding-right: 6px; }
+/* v1.17.0: checkbox lists in modals (trainer reset, delete hands) */
+.rlist { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.rchk { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line, #ddd); border-radius: 10px; cursor: pointer; }
+.rchk input { width: 20px; height: 20px; flex: none; }
+.brfields .brbi { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.brfields .brbi input { width: 64px; }
+/* v1.17.0: S.T.A.C.K. spot table */
+.stable { margin: 4px auto 12px; }
+.stable .felt { flex-direction: column; gap: 6px; }
+.stable .sboard { display: flex; gap: 4px; }
+.stable .sboard .pcard { min-width: 44px; height: 60px; font-size: 22px; }
+.stable .shand { display: flex; align-items: center; gap: 4px; background: rgba(0,0,0,.18); border-radius: 10px; padding: 3px 8px; }
+.stable .shand small { color: #fff; font-weight: 800; font-size: 11px; text-transform: uppercase; margin-right: 2px; }
+.stable .shand .pcard { min-width: 34px; height: 46px; font-size: 18px; }
+.stable .ptxt { color: #fff; font-weight: 800; }
+.lseat .prof { font-size: 11px; color: var(--clay); font-weight: 700; max-width: 110px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 auto; }
+@media (max-width: 600px) { .stable .sboard .pcard { min-width: 30px; height: 42px; font-size: 16px; } .stable .shand .pcard { min-width: 26px; height: 36px; font-size: 14px; } .lseat .prof { font-size: 9px; max-width: 70px; } }

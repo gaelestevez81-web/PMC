@@ -538,7 +538,7 @@ function lfCheckEval(C, evs) {
 // 4. STORAGE + STATE
 // =====================================================================================
 let LH = null;                     // analysed hands in memory (sorted by time)
-const LFS = Object.assign({ y: null, m: null, d: null, pos: [], icm: 'excl', pko: 'incl', fmt: 'all', room: 'all', sit: 'rfi', gpos: 'btn', band: 'all', metric: 'err', page: 0, only: 'all' }, store.get('lfs', {}));
+const LFS = Object.assign({ y: null, m: null, w: null, d: null, pos: [], icm: 'excl', pko: 'incl', fmt: 'all', room: 'all', sit: 'rfi', gpos: 'btn', band: 'all', metric: 'err', page: 0, only: 'all' }, store.get('lfs', {}));
 const saveLFS = () => store.set('lfs', LFS);
 const LFICM = store.get('lficm', {});          // tournament id -> timestamp from which hands count as ICM
 const LFSEL = new Set();                       // hands selected for export
@@ -576,10 +576,20 @@ async function lfFull(H) {
   try { const F = await idb('hands', 'readonly', s => s.get(H.id)); if (F) { F.A = H.A; return F; } } catch (e) { console.warn(e); }
   return H;
 }
+// v1.17.0: weeks run Monday-Sunday; key = date of the Monday ('2026-02-02'). Inside a month the week chip only shows that month's days.
+function lfWk(date) { const d = new Date(date + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toISOString().slice(0, 10); }
+function lfWkLab(wk, ym) {   // '2–8 Feb' (clipped to the month ym if given)
+  const a = new Date(wk + 'T12:00:00'), b = new Date(a); b.setDate(b.getDate() + 6);
+  let s = a, e = b; if (ym) { const f = new Date(ym + '-01T12:00:00'), l = new Date(f.getFullYear(), f.getMonth() + 1, 0, 12); if (s < f) s = f; if (e > l) e = l; }
+  const M = d => LF_MN[d.getMonth() + 1];
+  if (s.getMonth() === e.getMonth() && s.getDate() === e.getDate()) return `${s.getDate()} ${M(s)}`;
+  return s.getMonth() === e.getMonth() ? `${s.getDate()}–${e.getDate()} ${M(e)}` : `${s.getDate()} ${M(s)}–${e.getDate()} ${M(e)}`;
+}
 function lfFilter(opt = {}) {
   const y = opt.y !== undefined ? opt.y : LFS.y, mo = opt.m !== undefined ? opt.m : LFS.m, d = opt.d !== undefined ? opt.d : LFS.d;
+  const w = opt.w !== undefined ? opt.w : (mo ? LFS.w : null);
   const pre = y ? (y + (mo ? '-' + String(mo).padStart(2, '0') + (d ? '-' + String(d).padStart(2, '0') : '') : '')) : '';
-  return (LH || []).filter(H => (!pre || H.date.startsWith(pre))
+  return (LH || []).filter(H => (!pre || H.date.startsWith(pre)) && (!w || d || lfWk(H.date) === w)
     && (!LFS.pos.length || LFS.pos.includes(H.A.pos))
     && (LFS.fmt === 'all' || (LFS.fmt === 'mtt') === !!H.tour)
     && (LFS.room === 'all' || H.room === LFS.room)
@@ -769,27 +779,20 @@ function lfCopy(text, btn) {
 // 7. IMPORT
 // =====================================================================================
 async function lfImportFiles(files, onMsg) {   // v1.16.0: streams file by file (low memory); summaries saved after every zip
-  const tot = { files: 0, parsed: 0, added: 0, dup: 0, errors: 0, nohero: 0, notholdem: 0, rooms: {}, tours: { added: 0, dup: 0, bad: 0, badNames: [] } };
+  // v1.17.0: Tournament summary files are recognised and skipped (Bankroll is manual again)
+  const tot = { files: 0, parsed: 0, added: 0, dup: 0, errors: 0, nohero: 0, notholdem: 0, rooms: {}, sums: 0 };
   let keys = new Set(); try { keys = new Set(await idb('hands', 'readonly', s => s.getAllKeys())); } catch (e) {}
   let batch = [];
   const flush = async () => { if (!batch.length) return; const b = batch; batch = []; await idb('hands', 'readwrite', s => { b.forEach(x => s.put(x)); }); };
-  let sums = [], tmax = {}, htours = {};
-  const save = async () => {
-    await flush();
-    if (typeof brSaveImport === 'function' && (sums.length || Object.keys(tmax).length || Object.keys(htours).length)) {
-      const r = await brSaveImport(sums, tmax, htours, true); tot.tours.added += r.added; tot.tours.dup += r.dup; }
-    sums = []; tmax = {}; htours = {};
-  };
+  const save = flush;
   const one = async (name, txt) => {
     tot.files++;
     try {
-      if (typeof brIsSummary === 'function' && brIsSummary(txt)) { const t = brParseSummary(txt); if (t) sums.push(t); else { tot.tours.bad++; if (tot.tours.badNames.length < 8) tot.tours.badNames.push(name.split('/').pop()); } return; }
+      if (typeof brIsSummary === 'function' && brIsSummary(txt)) { tot.sums++; return; }
       const r = lfParseText(txt);
       tot.errors += r.errors; tot.nohero += r.nohero; tot.notholdem += r.notholdem;
       for (const H of r.hands) {
         tot.parsed++; tot.rooms[H.room] = (tot.rooms[H.room] || 0) + 1;
-        if (H.tour) { const k = H.room + ':' + H.tour; if (H.max) tmax[k] = Math.max(tmax[k] || 0, H.max);
-          const o = htours[k] || (htours[k] = { name: H.tname || '', date: H.date, n: 0 }); o.n++; if (H.date < o.date) o.date = H.date; }
         if (keys.has(H.id)) { tot.dup++; continue; }
         keys.add(H.id); batch.push(H); tot.added++;
         if (batch.length >= 400) await flush();
@@ -843,7 +846,7 @@ function lfEmpty(m) {
 function lfFilters(m, opts = {}) {
   const c = h('<div class="card lffilt"></div>'); m.append(c);
   const row = (lab, el) => { el.prepend(h(`<span class="lab">${lab}</span>`)); el.querySelectorAll('.chip').forEach(x => x.classList.add('small')); c.append(el); };
-  const set = (k, v) => { LFS[k] = v; if (k === 'y') { LFS.m = null; LFS.d = null; } if (k === 'm') LFS.d = null; LFS.page = 0; saveLFS(); rerender(); };
+  const set = (k, v) => { LFS[k] = v; if (k === 'y') { LFS.m = null; LFS.w = null; LFS.d = null; } if (k === 'm') { LFS.w = null; LFS.d = null; } if (k === 'w') LFS.d = null; LFS.page = 0; saveLFS(); rerender(); };
   const years = [...new Set(LH.map(H => H.date.slice(0, 4)))].sort();
   row('Year', chipRow(['all', ...years], LFS.y || 'all', y => y === 'all' ? 'All' : y, y => set('y', y === 'all' ? null : y)));
   if (LFS.y) {
@@ -851,8 +854,11 @@ function lfFilters(m, opts = {}) {
     const MN = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     row('Month', chipRow(['all', ...Object.keys(months).map(Number)], LFS.m || 'all', k => k === 'all' ? 'All' : `${MN[k]} (${months[k]})`, k => set('m', k === 'all' ? null : k)));
     if (LFS.m) {
-      const pre = LFS.y + '-' + String(LFS.m).padStart(2, '0'); const days = {};
-      LH.forEach(H => { if (H.date.startsWith(pre)) { const k = +H.date.slice(8, 10); days[k] = (days[k] || 0) + 1; } });
+      const pre = LFS.y + '-' + String(LFS.m).padStart(2, '0'); const days = {}, wks = {};
+      LH.forEach(H => { if (H.date.startsWith(pre)) { const w = lfWk(H.date); wks[w] = (wks[w] || 0) + 1; } });
+      if (LFS.w && !wks[LFS.w]) LFS.w = null;
+      row('Week', chipRow(['all', ...Object.keys(wks).sort()], LFS.w || 'all', k => k === 'all' ? 'All' : `${lfWkLab(k, pre)} (${wks[k]})`, k => set('w', k === 'all' ? null : k)));
+      LH.forEach(H => { if (H.date.startsWith(pre) && (!LFS.w || lfWk(H.date) === LFS.w)) { const k = +H.date.slice(8, 10); days[k] = (days[k] || 0) + 1; } });
       row('Day', chipRow(['all', ...Object.keys(days).map(Number)], LFS.d || 'all', k => k === 'all' ? 'All' : `${k} (${days[k]})`, k => set('d', k === 'all' ? null : k)));
     }
   }
@@ -1057,18 +1063,72 @@ function lfImportView(m) {
     const files = [...inp.files]; if (!files.length) return;
     try {
       const t = await lfImportFiles(files, s => msg.textContent = s);
-      msg.innerHTML = `<b>Done.</b> ${t.files} file(s) · ${t.parsed} hands read · <b>${t.added} new</b>${t.tours.added + t.tours.dup ? ` · tournament summaries: ${t.tours.added} new (see Bankroll)` : ''} · ${t.dup} already imported${t.nohero ? ' · ' + t.nohero + ' without your cards (observed)' : ''}${t.notholdem ? ' · ' + t.notholdem + ' not Hold\'em' : ''}${t.errors ? ' · ' + t.errors + ' could not be read' : ''}<br>${Object.entries(t.rooms).map(([k, v]) => esc(k) + ': ' + v).join(' · ')}`;
+      msg.innerHTML = `<b>Done.</b> ${t.files} file(s) · ${t.parsed} hands read · <b>${t.added} new</b>${t.sums ? ` · ${t.sums} tournament summaries skipped` : ''} · ${t.dup} already imported${t.nohero ? ' · ' + t.nohero + ' without your cards (observed)' : ''}${t.notholdem ? ' · ' + t.notholdem + ' not Hold\'em' : ''}${t.errors ? ' · ' + t.errors + ' could not be read' : ''}<br>${Object.entries(t.rooms).map(([k, v]) => esc(k) + ': ' + v).join(' · ')}`;
       inp.value = ''; const here = location.hash; setTimeout(() => { if (location.hash === here) go('#/leaks/overview'); }, 2200);
     } catch (e) { msg.textContent = 'Import failed: ' + e.message; }
   };
   if (LH.length) {
     const by = {}; LH.forEach(H => { const k = H.room + ' · ' + H.date.slice(0, 7); by[k] = (by[k] || 0) + 1; });
     const s = h(`<div class="card" style="margin-top:12px"><h2>Stored on this device</h2><p><b>${LH.length}</b> hands · from ${LH[0].date} to ${LH[LH.length - 1].date}</p>
-      <table class="hist lft"><thead><tr><th>Room · month</th><th>Hands</th></tr></thead><tbody>${Object.entries(by).sort().reverse().map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</tbody></table>
-      <button class="btn ghost" id="lfdel" style="margin-top:12px">Delete all imported hands</button></div>`);
+      <table class="hist lft"><thead><tr><th>Room · month</th><th>Hands</th></tr></thead><tbody>${Object.entries(by).sort().reverse().map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')}</tbody></table></div>`);
     m.append(s);
-    $('#lfdel', s).onclick = async () => { if (!confirm('Delete all ' + LH.length + ' imported hands from this device? Your hand history files are not touched.')) return; await idb('hands', 'readwrite', st => { st.clear(); }); await lfLoad(true); rerender(); };
+    lfDeleteCard(m);
   }
+}
+// ---------- v1.17.0: delete old hands by year / month / week, and leave nothing behind ----------
+const LFDEL = { by: 'month' };
+const lfPerKey = (H, by) => by === 'year' ? H.date.slice(0, 4) : by === 'month' ? H.date.slice(0, 7) : lfWk(H.date);
+const lfPerLab = (k, by) => by === 'year' ? k : by === 'month' ? lfMonLab(k) : 'Week ' + lfWkLab(k) + ' ' + k.slice(0, 4);
+function lfDeleteCard(m) {
+  const c = h(`<div class="card" style="margin-top:12px"><h2>Delete old hands</h2>
+    <p class="muted" style="font-size:13px">Pick whole years, months or weeks (Monday–Sunday) to delete from this device. Everything linked to those hands is cleaned too (ICM marks, selections, monthly score). Your hand history files are not touched.</p></div>`);
+  m.append(c);
+  const sel = new Set();
+  c.append((() => { const r = chipRow(['year', 'month', 'week'], LFDEL.by, k => ({ year: 'By year', month: 'By month', week: 'By week' })[k], k => { LFDEL.by = k; rerender(); });
+    r.querySelectorAll('.chip').forEach(x => x.classList.add('small')); return r; })());
+  const cnt = {}; LH.forEach(H => { const k = lfPerKey(H, LFDEL.by); cnt[k] = (cnt[k] || 0) + 1; });
+  const list = h('<div class="rlist"></div>'); c.append(list);
+  Object.keys(cnt).sort().reverse().forEach(k => { const r = h(`<label class="rchk"><input type="checkbox"> <b>${esc(lfPerLab(k, LFDEL.by))}</b> <span class="muted">· ${cnt[k]} hands</span></label>`);
+    $('input', r).onchange = ev => { ev.target.checked ? sel.add(k) : sel.delete(k); upd(); }; list.append(r); });
+  const row = h('<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"></div>'); c.append(row);
+  const b1 = h('<button class="btn">Delete selected</button>'), b2 = h('<button class="btn ghost">Delete all imported hands</button>'), msg = h('<div class="muted" style="margin-top:8px"></div>');
+  row.append(b1, b2); c.append(msg);
+  const upd = () => { const n = [...sel].reduce((a, k) => a + cnt[k], 0); b1.textContent = sel.size ? `Delete selected (${n} hands)` : 'Delete selected'; b1.disabled = !sel.size; };
+  upd();
+  b1.onclick = async () => {
+    const ids = LH.filter(H => sel.has(lfPerKey(H, LFDEL.by))).map(H => H.id);
+    if (!ids.length || !confirm(`Delete ${ids.length} hands (${[...sel].sort().map(k => lfPerLab(k, LFDEL.by)).join(', ')}) from this device?`)) return;
+    b1.disabled = b2.disabled = true; msg.textContent = 'Deleting…';
+    try { const r = await lfDeleteHands(ids); alert(r.text); } catch (e) { alert('Delete failed: ' + e.message); }
+    rerender();
+  };
+  b2.onclick = async () => {
+    if (!confirm('Delete all ' + LH.length + ' imported hands from this device? Your hand history files are not touched.')) return;
+    b1.disabled = b2.disabled = true; msg.textContent = 'Deleting…';
+    try { const r = await lfDeleteHands('all'); alert(r.text); } catch (e) { alert('Delete failed: ' + e.message); }
+    rerender();
+  };
+}
+// ids = array of hand ids, or 'all'. One transaction; then every derived thing is cleaned and the store is recounted.
+async function lfDeleteHands(ids) {
+  const all = ids === 'all', before = (LH || []).length;
+  await idb('hands', 'readwrite', st => { if (all) st.clear(); else ids.forEach(id => st.delete(id)); });
+  await lfClean();
+  const left = (await idb('hands', 'readonly', st => st.getAllKeys())).length;
+  const want = all ? 0 : before - ids.length;
+  return { left, ok: left === want, text: `Deleted ${before - left} hands. ${left} hands left on this device.${left === want ? ' ✓ Checked: nothing left behind.' : ' (Expected ' + want + ': open Import again to check.)'}` };
+}
+async function lfClean() {   // remove everything derived from hands that no longer exist
+  await lfLoad(true);
+  const tours = new Set(LH.map(H => H.tour).filter(Boolean));
+  Object.keys(LFICM).forEach(t => { if (!tours.has(t)) delete LFICM[t]; }); store.set('lficm', LFICM);
+  LFSEL.clear(); LF_SC_CACHE = null; LF_HIDX = null;
+  const dates = new Set(LH.map(H => H.date.slice(0, 7)));
+  if (LFS.y && !LH.some(H => H.date.startsWith(LFS.y))) { LFS.y = null; LFS.m = null; LFS.w = null; LFS.d = null; }
+  if (LFS.m && !dates.has(LFS.y + '-' + String(LFS.m).padStart(2, '0'))) { LFS.m = null; LFS.w = null; LFS.d = null; }
+  LFS.page = 0; saveLFS();
+  // old Bankroll links built from hands (removed in v1.17: Bankroll is manual)
+  await idb('meta', 'readwrite', st => { st.delete('brtmax'); st.delete('brhtours'); }).catch(() => {});
 }
 
 // =====================================================================================

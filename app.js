@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.16.1';
+const VERSION = '1.17.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -468,7 +468,7 @@ function viewHome(m) {
     ['#/ranges', '♠', 'Ranges', 'Range viewer by position and stack, plus comparisons.'],
     ['#/trainer', '🎯', 'Trainer', 'Play preflop hands at a live table (fold / call / raise / all-in), pick the right range, or name the spot. Stats by position.'],
     ['#/leaks', '🔎', 'Leak Finder', 'Import your hand histories: preflop vs the charts, postflop vs the course, Top 5 leaks and your monthly score.'],
-    ['#/bankroll', '💰', 'Bankroll', 'Your bankroll plan: dashboard, STAKES by month, max buy-in by field and results from your GG tournament summaries.'],
+    ['#/bankroll', '💰', 'Bankroll', 'Your bankroll plan, like your Excel: dashboard, STAKES by month, Mtt Selection and Action Selling.'],
     ['#/settings', '⚙︎', 'Settings', 'Import data, storage and progress.'],
   ];
   const g = h('<div class="home-grid"></div>');
@@ -1165,7 +1165,7 @@ function stackDrill(m) {
   const S = sp.setup || {};
   const rows = Object.entries(S).map(([k, v]) => `<tr><th>${esc(k)}</th><td class="${k === 'Board' || k === 'Hand' ? 'cards' : ''}">${cardsHTML(v, k === 'Board' || k === 'Hand')}</td></tr>`).join('');
   m.append(h(`<div class="card spotc"><div class="rc">${esc(sp.street)} · ${esc(sp.type)}${retry ? ' · <b>second try</b>' : ''}${sp._var ? ' · <span title="Same spot with the suits relabelled: same answer">variant</span>' : ''}</div><h2 style="margin:4px 0 10px">${esc(sp.title)}</h2>
-    <table class="spottbl">${rows}</table><div class="spotq">❓ ${esc(sp.q)}</div></div>`));
+    ${stackTableHTML(sp)}<table class="spottbl">${rows}</table><div class="spotq">❓ ${esc(sp.q)}</div></div>`));
   const area = h('<div id="steps"></div>'); m.append(area);
   const showStep = (k) => {
     if (k >= 5) return showDecision();
@@ -1409,7 +1409,7 @@ const TR = store.get('tr', { mode: 'live', pos: [], stack: [], sit: [], n: 20 })
 if (TR.mode === 'flash') TR.mode = 'live';
 const SRS = store.get('srs', {});
 let ses = null;
-function saveHist(x) { const hst = store.get('hist', []); hst.unshift({ ...x, d: new Date().toISOString() }); store.set('hist', hst.slice(0, 60)); }
+function saveHist(x) { const hst = store.get('hist', []); hst.unshift({ ...x, d: new Date().toISOString() }); store.set('hist', hst.slice(0, 1000)); }
 function trPool() {
   return RINDEX.filter(e => (!TR.pos.length || TR.pos.includes(e.pos)) && (!TR.stack.length || TR.stack.includes(e.stack)) && (!TR.sit.length || TR.sit.includes(sitOf(e.type))));
 }
@@ -1437,9 +1437,10 @@ function viewTrainer(m, args) {
   b.disabled = !p.length;
   b.onclick = () => { ses = { mode: TR.mode, n: TR.n, i: 0, ok: 0, bad: 0, mid: 0, wrong: [] }; go('#/trainer/run'); };
   if (TR.mode === 'live') liveStatsCard(m);
-  const hist = store.get('hist', []);
+  const hist = store.get('hist', []).filter(x => lstInPer(hMon(x)));
   const hc = h(`<div class="card" style="margin-top:14px"><h2>Progress</h2></div>`); m.append(hc);
-  if (!hist.length) hc.append(h('<p class="muted">No sessions yet.</p>'));
+  if (TR.mode !== 'live') periodRow(hc);
+  if (!hist.length) hc.append(h(`<p class="muted">${LV.per && LV.per.length ? 'No sessions in this period.' : 'No sessions yet.'}</p>`));
   else {
     const tot = hist.reduce((a, x) => a + x.n, 0), ok = hist.reduce((a, x) => a + x.ok, 0);
     hc.append(h(`<div class="stats"><span class="stat"><b>${hist.length}</b> sessions</span><span class="stat"><b>${tot}</b> exercises</span><span class="stat">Overall accuracy <b>${Math.round(100 * ok / Math.max(1, tot))}%</b></span></div>`));
@@ -1447,6 +1448,7 @@ function viewTrainer(m, args) {
     hist.slice(0, 20).forEach(x => $('tbody', t).append(h(`<tr><td>${new Date(x.d).toLocaleDateString('en-GB')}</td><td>${esc(x.mode)}</td><td>${esc(x.filt || '')}</td><td><b>${Math.round(100 * x.ok / Math.max(1, x.n))}%</b> (${x.ok}/${x.n})</td></tr>`)));
     hc.append(t);
   }
+  if (TR.mode !== 'live' && lstMonths().length) { const rb = h('<button class="btn ghost" style="margin-top:10px">Reset progress…</button>'); rb.onclick = trainerResetModal; hc.append(rb); }
 }
 function filtLabel() {
   const a = [...TR.pos.map(p => POS_LABEL[p]), ...TR.stack.map(s => s + 'bb'), ...TR.sit.map(s => SIT[s])];
@@ -1585,7 +1587,72 @@ function trFlash(area, pool) {
 // Play preflop hands at an 8-max table. Frequencies come from rangedata.json (measured from the GTO Wizard charts, MTT chipEV).
 const LCOL = { allin: '#7A1C1C', raise: '#E59A94', call: '#6FAE68', check: '#6FAE68', fold: '#5B8AA6' };
 const LV = Object.assign({ hands: 'all', auto: false }, store.get('lv', {}));
-const LST = Object.assign({ n: 0, best: 0, mix: 0, err: 0, streak: 0, top: 0, pos: {}, sit: {} }, store.get('lst', {}));
+const LST = Object.assign({ streak: 0, top: 0 }, store.get('lst', {}));
+// v1.17.0: live trainer progress stored PER DAY (LST.days['2026-12-05'] = {n,best,mix,err,pos,sit}); stats = sum of the days in the period filter.
+// Progress from before v1.17 had no dates: it is kept as one block LST.old (label 'Before <date>'), which can only be deleted as a whole.
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const MON3 = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monLabel = ym => ym === 'old' ? 'Before ' + (LST.old && LST.old.before ? new Date(LST.old.before + 'T12:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'v1.17') : MON3[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4);
+if (!LST.days) {
+  LST.days = {};
+  if (LST.n) LST.old = { before: dayKey(), n: LST.n, best: LST.best, mix: LST.mix, err: LST.err, pos: LST.pos, sit: LST.sit };
+  delete LST.n; delete LST.best; delete LST.mix; delete LST.err; delete LST.pos; delete LST.sit;
+  store.set('lst', LST);
+}
+// sessions history: date-stamped since v1.0 (x.d ISO); older than v1.17 also falls in 'old' only if no date
+const hMon = x => x.d ? x.d.slice(0, 7) : 'old';
+function lstMonths() {   // months with live-trainer days or sessions, newest first (+ 'old' block last)
+  const s = new Set(Object.keys(LST.days).map(d => d.slice(0, 7)));
+  store.get('hist', []).forEach(x => s.add(hMon(x)));
+  const a = [...s].filter(x => x !== 'old').sort().reverse();
+  if (LST.old || s.has('old')) a.push('old');
+  return a;
+}
+const lstInPer = ym => !LV.per || !LV.per.length || LV.per.includes(ym);
+function lstAgg() {   // sum of the days inside the period filter
+  const t = { n: 0, best: 0, mix: 0, err: 0, pos: {}, sit: {} };
+  const add = d => { ['n', 'best', 'mix', 'err'].forEach(k => t[k] += d[k] || 0);
+    ['pos', 'sit'].forEach(g => { for (const k in d[g] || {}) { const v = t[g][k] || (t[g][k] = { n: 0, ok: 0 }); v.n += d[g][k].n; v.ok += d[g][k].ok; } }); };
+  for (const dk in LST.days) if (lstInPer(dk.slice(0, 7))) add(LST.days[dk]);
+  if (LST.old && lstInPer('old')) add(LST.old);
+  return t;
+}
+function trainerReset(months) {   // months = ['2026-11', 'old', ...] or 'all'
+  const all = months === 'all';
+  if (all) { LST.days = {}; delete LST.old; LST.streak = 0; LST.top = 0; for (const k in SRS) delete SRS[k]; store.set('srs', SRS); store.set('hist', []); }
+  else {
+    for (const dk in LST.days) if (months.includes(dk.slice(0, 7))) delete LST.days[dk];
+    if (months.includes('old')) delete LST.old;
+    store.set('hist', store.get('hist', []).filter(x => !months.includes(hMon(x))));
+  }
+  if (LV.per) LV.per = LV.per.filter(x => lstMonths().includes(x)); store.set('lv', LV);
+  store.set('lst', LST);
+}
+function trainerResetModal() {
+  const ms = lstMonths();
+  openModal('Reset trainer progress', body => {
+    const sel = new Set();
+    const cnt = ym => { let n = 0; if (ym === 'old') n = (LST.old && LST.old.n) || 0; else for (const dk in LST.days) if (dk.slice(0, 7) === ym) n += LST.days[dk].n; const s = store.get('hist', []).filter(x => hMon(x) === ym).length; return `${n} live hands · ${s} sessions`; };
+    body.append(h('<p class="muted">Pick the months to delete (live trainer hands + finished sessions of those months). Mastery boxes of the ranges are only cleared with <b>All time</b>.</p>'));
+    if (!ms.length) body.append(h('<p>No progress saved yet.</p>'));
+    const list = h('<div class="rlist"></div>'); body.append(list);
+    ms.forEach(ym => { const r = h(`<label class="rchk"><input type="checkbox"> <b>${esc(monLabel(ym))}</b> <span class="muted">· ${cnt(ym)}</span></label>`); $('input', r).onchange = ev => { ev.target.checked ? sel.add(ym) : sel.delete(ym); }; list.append(r); });
+    const row = h('<div class="row" style="margin-top:12px"></div>'); body.append(row);
+    const b1 = h('<button class="btn">Delete selected months</button>'), b2 = h('<button class="btn ghost">All time (delete everything)</button>');
+    b1.onclick = () => { if (!sel.size) return alert('Pick at least one month.'); if (confirm('Delete trainer progress of: ' + [...sel].map(monLabel).join(', ') + '?')) { trainerReset([...sel]); closeModal(); rerender(); } };
+    b2.onclick = () => { if (confirm('Delete ALL trainer progress (live stats, sessions, mastery of every range)? This cannot be undone.')) { trainerReset('all'); closeModal(); rerender(); } };
+    row.append(b1, b2);
+  });
+}
+function periodRow(c) {   // 'Period' chips: All time + each month with data (multi-select)
+  const ms = lstMonths(); if (!ms.length) return;
+  if (!LV.per) LV.per = [];
+  const r = chipRow(['all', ...ms], LV.per.length ? LV.per : 'all', k => k === 'all' ? 'All time' : monLabel(k), k => {
+    if (k === 'all') LV.per = []; else { const i = LV.per.indexOf(k); i >= 0 ? LV.per.splice(i, 1) : LV.per.push(k); }
+    store.set('lv', LV); rerender(); });
+  r.prepend(h('<span class="lab">Period</span>')); r.querySelectorAll('.chip').forEach(x => x.classList.add('small')); r.style.marginTop = '6px';
+  c.append(r);
+}
 let LIVEKEY = null;
 document.addEventListener('keydown', ev => { if (LIVEKEY && !ev.metaKey && !ev.ctrlKey) LIVEKEY(ev); });
 const rdOf = (e) => RDF[e.file] || null;
@@ -1694,27 +1761,136 @@ function tableHTML(e, ts, cards) {   // v1.16.0: seats outside the felt, each ac
   });
   return `<div class="ltable"><div class="felt"><div class="pot">Pot ${ts.pot}bb</div><div class="hcards">${cardsHTML(cards.join(' '), true)}</div></div>${bets}${seats}</div>`;
 }
+// ---------- v1.17.0: S.T.A.C.K. spots shown at a table (same look as the live trainer) ----------
+// Built from the spot's setup text (Positions, Stacks, Action, Preflop, Flop, Turn, Pot, Board, Hand).
+// If a player cannot be placed the table is simpler (only the seats that can be read); without a hero seat no table is drawn.
+const SPT_POS = { 'UTG+1': 'utg1', UTG1: 'utg1', UTG: 'utg', EP: 'utg', MP: 'lj', LJ: 'lj', HJ: 'hj', CO: 'co', BTN: 'btn', BU: 'btn', SB: 'sb', BB: 'bb' };
+const SPT_RE = /\b(UTG\+1|UTG1|UTG|EP|MP|LJ|HJ|CO|BTN|BU|SB|BB)\b/;
+const SPT_RE_G = /\b(UTG\+1|UTG1|UTG|EP|MP|LJ|HJ|CO|BTN|BU|SB|BB)\b/g;
+const SPT_VERB = { 'open-jams': ['All-in', 'allin'], 'open-shoves': ['All-in', 'allin'], jams: ['All-in', 'allin'], 're-jams': ['All-in', 'allin'], shoves: ['All-in', 'allin'], jam: ['All-in', 'allin'],
+  opens: ['Raise', 'bet'], open: ['Raise', 'bet'], raises: ['Raise', 'bet'], raise: ['Raise', 'bet'], '3-bets': ['3-bet', 'bet'], '3-bet': ['3-bet', 'bet'], '4-bets': ['4-bet', 'bet'], '4-bet': ['4-bet', 'bet'],
+  squeezes: ['Squeeze', 'bet'], 'min-raises': ['Raise', 'bet'], 'c-bets': ['Bet', 'bet'], completes: ['Limp', 'bet'], 'limps behind': ['Limp', 'bet'], limps: ['Limp', 'bet'], limp: ['Limp', 'bet'], calls: ['Call', 'bet'], call: ['Call', 'bet'], bets: ['Bet', 'bet'], bet: ['Bet', 'bet'], bluff: ['Bet', 'bet'],
+  leads: ['Bet', 'bet'], donks: ['Bet', 'bet'], checks: ['Check', 'check'], check: ['Check', 'check'], folds: ['Fold', 'fold'], fold: ['Fold', 'fold'] };
+function sptParse(sp) {
+  const S = sp.setup || {}, P = String(S.Positions || '');
+  let hero = null; const ply = {};   // pos -> {prof, folded}
+  P.replace(/\([^)]*\)/g, x => x.replace(/[·,]/g, '\u0001')).split(/\s*[·,]\s*/).forEach(tok => {
+    const prof = ((tok.match(/\(([^)]*)\)/) || [])[1] || '').replace(/\u0001/g, ',');
+    const t = tok.replace(/\([^)]*\)/g, ' ');
+    const me = /\bYou\b/.test(t);
+    let ps = [];
+    if (/\bblinds?\b/i.test(t) && !SPT_RE.test(t)) ps = ['sb', 'bb'];
+    else { const mm = t.match(SPT_RE); if (mm) ps = [SPT_POS[mm[1]]]; }
+    ps.forEach(p => {
+      if (me && !hero) { hero = p; return; }
+      if (p === hero) return;
+      const o = ply[p] || (ply[p] = { prof: '', folded: false });
+      if (prof && !/^\d/.test(prof)) o.prof = prof.length > 22 ? prof.slice(0, 20) + '…' : prof;
+      if (/\bfolds?\b/.test(t)) o.folded = true;
+    });
+  });
+  if (!hero) return null;
+  // EP / MP used together with UTG / LJ: move them to a free seat
+  // stacks
+  const stk = {}; const ST = String(S.Stacks || '') + ' · ' + P;
+  const eff = (String(S.Stacks || '').match(/^\s*([\d.]+)\s*bb\s+effective/i) || [])[1];
+  const meS = (ST.match(/\bYou\s+(?:[A-Z+1]+\s+)?([\d.]+)\s*bb/) || [])[1]; if (meS) stk[hero] = +meS;
+  let mm; const reS = /\b(UTG\+1|UTG1|UTG|LJ|HJ|CO|BTN|BU|SB|BB)\b[^·,\d]{0,24}?([\d.]+)\s*bb/g;
+  while ((mm = reS.exec(ST))) { const p = SPT_POS[mm[1]]; if (p !== hero || !stk[hero]) { if (p !== hero) stk[p] = +mm[2]; } }
+  if (!stk[hero] && eff) stk[hero] = +eff;
+  Object.keys(ply).forEach(p => { if (!stk[p] && eff) stk[p] = +eff; });
+  // actions of the street being decided (preflop text only tells who is still in the hand when the spot is postflop)
+  const pre = sp.street === 'Preflop';
+  const after = (x) => { x = String(x || ''); const i = x.indexOf('—'); return i >= 0 ? x.slice(i + 1) : x; };
+  const cur = pre ? [S.Preflop, S.Action] : [sp.street === 'Flop' ? after(S.Flop) : sp.street === 'Turn' ? after(S.Turn) : '', S.Action];
+  const act = {};
+  const verbs = Object.keys(SPT_VERB).sort((a, b) => b.length - a.length).map(v => v.replace('+', '\\+')).join('|');
+  const CL = new RegExp(`^(?:folds? to (?:the )?)?(.*?)\\b(${verbs})\\b(?:\\s+(?:to|for)?\\s*([\\d.]+)\\s*bb)?`, 'i');
+  const scan = (txt, fn) => String(txt || '').replace(/\b(UTG\+1|UTG1|UTG|LJ|HJ|CO|BTN|BU|SB|BB),?\s+who\s+/g, '$1 ').split(/[,;:]|\.(?!\d)|\bthen\b|\bback to you\b/i).forEach(cl => {
+    cl = cl.trim(); if (!cl || /^folded to you|^folds to you/i.test(cl)) return;
+    if (/checked through/i.test(cl)) { fn([hero, ...Object.keys(ply)], 'checks'); return; }
+    const r = cl.match(CL); if (!r) return;
+    const who = r[1], ps = [];
+    if (/\b(?:both )?blinds\b/i.test(who)) ps.push('sb', 'bb');
+    else if (/^\s*(?:both|everyone|all)\s*$/i.test(who)) Object.keys(ply).forEach(p => { if (!ply[p].folded) ps.push(p); }), /everyone|all/i.test(who) && ps.push(hero);
+    (who.match(SPT_RE_G) || []).forEach(x => ps.push(SPT_POS[x]));
+    if (/\byou\b/i.test(who)) ps.push(hero);
+    if (!ps.length && who.trim()) {   // 'Fish limps', 'Opener c-bets', 'BB (passive) raises': the rival with that profile, or the only rival
+      const w = who.toLowerCase(), live = Object.keys(ply).filter(p => !ply[p].folded);
+      const byProf = live.filter(p => ply[p].prof && w.split(/\W+/).some(x => x.length > 3 && ply[p].prof.toLowerCase().includes(x)));
+      if (byProf.length === 1) ps.push(byProf[0]); else if (live.length === 1 && /fish|whale|villain|opener|raiser|jammer|blind|player|reg|he\b|loose|passive|tight/i.test(w)) ps.push(live[0]);
+    }
+    fn(ps, r[2].toLowerCase(), r[3]);
+  });
+  const put = (p, v, n) => { const V = SPT_VERB[v]; if (!p || !V) return; act[p] = { lab: V[0], k: V[1], amt: n ? +n : null };
+    if (p !== hero) { if (!ply[p]) ply[p] = { prof: '', folded: false }; ply[p].folded = V[1] === 'fold'; } };
+  if (!pre) scan(S.Preflop, (ps, v) => ps.forEach(p => { if (p === hero) return; if (!ply[p]) ply[p] = { prof: '', folded: false }; if (SPT_VERB[v] && SPT_VERB[v][1] === 'fold') ply[p].folded = true; }));
+  cur.forEach(t => scan(t, (ps, v, n) => ps.forEach(p => put(p, v, n))));
+  // jams without a number: their stack
+  Object.entries(act).forEach(([p, a]) => { if (a.k === 'allin' && !a.amt && stk[p]) a.amt = stk[p]; });
+  const pot = (String(S.Pot || '').match(/^\s*([\d.]+)\s*bb/) || [])[1];
+  return { hero, ply, stk, act, pre, pot: pot ? +pot : null, board: S.Board || '', hand: S.Hand || '' };
+}
+function stackTableHTML(sp) {
+  let T = null; try { T = sptParse(sp); } catch (e) { console.warn('table', sp.id, e); }
+  if (!T) return '';
+  const hi = POS.indexOf(T.hero), n = POS.length;
+  let seats = '', bets = '';
+  POS.forEach((p, i) => {
+    const rel = (i - hi + n) % n;
+    const ang = Math.PI / 2 + rel * 2 * Math.PI / n, cx = Math.cos(ang), cy = Math.sin(ang);
+    const x = 50 + 45 * cx, y = 50 + 42 * cy, bx = 50 + 27 * cx, by = 50 + 25 * cy;
+    const isH = p === T.hero, o = T.ply[p], inH = isH || (o && !o.folded);
+    // preflop: seats before the hero that are not in the spot have folded; postflop: players not in the hand are out
+    const out = !inH && (!T.pre || i < hi || (o && o.folded));
+    const cls = isH ? 'hero' : out ? 'fold' : inH ? 'act' : 'wait';
+    const sk = T.stk[p] ? T.stk[p] + 'bb' : '';
+    seats += `<div class="lseat ${cls}" style="left:${x}%;top:${y}%"><div class="nm">${POS_LABEL[p]}${isH ? ' <small>you</small>' : ''}</div>${sk ? `<div class="sk">${sk}</div>` : ''}${o && o.prof ? `<div class="prof">${esc(o.prof)}</div>` : ''}</div>`;
+    if (p === 'btn') bets += `<div class="dbtn ldb" style="left:${50 + 36 * Math.cos(ang + 0.32)}%;top:${50 + 34 * Math.sin(ang + 0.32)}%">D</div>`;
+    const a = T.act[p];
+    let lab = '', amt = 0, k = 'bet';
+    if (a) { lab = a.lab; amt = a.amt || 0; k = a.k; if (k === 'fold') amt = 0; }
+    else if (T.pre && out && p !== 'sb' && p !== 'bb') { lab = 'Fold'; k = 'fold'; }
+    else if (T.pre && (p === 'sb' || p === 'bb')) { if (out) { lab = 'Fold'; k = 'fold'; } else { lab = p === 'sb' ? 'SB' : 'BB'; amt = p === 'sb' ? 0.5 : 1; } }
+    if (lab) bets += `<div class="lbet ${k}${isH ? ' me' : ''}" style="left:${bx}%;top:${by}%">${amt ? '<i class="lchip"></i>' : ''}<b>${esc(lab)}</b>${amt ? ` <span>${amt}bb</span>` : ''}</div>`;
+  });
+  const cardsT = (t) => /[♠♥♦♣]/.test(t) ? cardsHTML(t.replace(/\s+/g, ''), true) : `<span class="ptxt">${esc(t)}</span>`;
+  const mid = T.board
+    ? `<div class="sboard">${cardsT(T.board)}</div>${T.hand ? `<div class="shand"><small>You</small> ${cardsT(T.hand)}</div>` : ''}`
+    : T.hand ? `<div class="hcards">${cardsT(T.hand)}</div>` : '';
+  return `<div class="ltable stable"><div class="felt">${T.pot ? `<div class="pot">Pot ${T.pot}bb</div>` : ''}${mid}</div>${bets}${seats}</div>`;
+}
 function liveSave(e, grade) {
-  LST.n++; LST[grade]++;
+  const dk = dayKey(), d = LST.days[dk] || (LST.days[dk] = { n: 0, best: 0, mix: 0, err: 0, pos: {}, sit: {} });
+  d.n++; d[grade]++;
   if (grade !== 'err') { LST.streak++; LST.top = Math.max(LST.top, LST.streak); } else LST.streak = 0;
   const up = (o, k) => { const v = o[k] || (o[k] = { n: 0, ok: 0 }); v.n++; if (grade !== 'err') v.ok++; };
-  up(LST.pos, e.pos); up(LST.sit, sitOf(e.type));
+  up(d.pos, e.pos); up(d.sit, sitOf(e.type));
   store.set('lst', LST);
 }
 function liveStatsCard(m) {
   const c = h('<div class="card" style="margin-top:14px"><h2>Live trainer stats</h2></div>');
-  if (!LST.n) { c.append(h('<p class="muted">No hands played yet.</p>')); m.append(c); return; }
+  periodRow(c);
+  const T = lstAgg();
+  const rb = h('<button class="btn ghost" style="margin-top:10px">Reset progress…</button>'); rb.onclick = trainerResetModal;
+  if (!T.n) { c.append(h(`<p class="muted">${lstMonths().length ? 'No live hands in this period.' : 'No hands played yet.'}</p>`)); if (lstMonths().length) c.append(rb); m.append(c); return; }
   const pc = (a, b) => Math.round(100 * a / Math.max(1, b));
-  c.append(h(`<div class="stats"><span class="stat"><b>${LST.n}</b> hands</span><span class="stat">Best <b>${pc(LST.best, LST.n)}%</b></span><span class="stat">Mixed OK <b>${pc(LST.mix, LST.n)}%</b></span><span class="stat">Errors <b>${pc(LST.err, LST.n)}%</b></span><span class="stat">Streak <b>${LST.streak}</b> (record ${LST.top})</span></div>`));
+  c.append(h(`<div class="stats"><span class="stat"><b>${T.n}</b> hands</span><span class="stat">Best <b>${pc(T.best, T.n)}%</b></span><span class="stat">Mixed OK <b>${pc(T.mix, T.n)}%</b></span><span class="stat">Errors <b>${pc(T.err, T.n)}%</b></span><span class="stat">Streak <b>${LST.streak}</b> (record ${LST.top})</span></div>`));
   const tb = (title, obj, lab, order) => {
     const t = h(`<table class="hist" style="margin-top:10px"><thead><tr><th>${title}</th><th>Hands</th><th>Accuracy</th></tr></thead><tbody></tbody></table>`);
     order.filter(k => obj[k]).forEach(k => { const v = obj[k]; const a = pc(v.ok, v.n); $('tbody', t).append(h(`<tr><td>${esc(lab(k))}</td><td>${v.n}</td><td><b style="color:${a >= 85 ? '#5E9C55' : a >= 70 ? '#C9A13B' : 'var(--clay)'}">${a}%</b></td></tr>`)); });
     c.append(t);
   };
-  tb('Position', LST.pos, p => POS_LABEL[p], POS);
-  tb('Situation', LST.sit, s => SIT[s], Object.keys(SIT));
-  const rb = h('<button class="btn ghost" style="margin-top:10px">Reset live stats</button>');
-  rb.onclick = () => { if (confirm('Clear live trainer stats?')) { Object.assign(LST, { n: 0, best: 0, mix: 0, err: 0, streak: 0, top: 0, pos: {}, sit: {} }); store.set('lst', LST); rerender(); } };
+  tb('Position', T.pos, p => POS_LABEL[p], POS);
+  tb('Situation', T.sit, s => SIT[s], Object.keys(SIT));
+  // by month (only the months in the period)
+  const ms = lstMonths().filter(lstInPer);
+  if (ms.length > 1) {
+    const t = h('<table class="hist" style="margin-top:10px"><thead><tr><th>Month</th><th>Hands</th><th>Best</th><th>Errors</th></tr></thead><tbody></tbody></table>');
+    ms.forEach(ym => { const x = { n: 0, best: 0, err: 0 }; if (ym === 'old') { if (LST.old) ['n', 'best', 'err'].forEach(k => x[k] = LST.old[k]); } else for (const dk in LST.days) if (dk.slice(0, 7) === ym) ['n', 'best', 'err'].forEach(k => x[k] += LST.days[dk][k]);
+      if (x.n) $('tbody', t).append(h(`<tr><td>${esc(monLabel(ym))}</td><td>${x.n}</td><td>${pc(x.best, x.n)}%</td><td>${pc(x.err, x.n)}%</td></tr>`)); });
+    c.append(t);
+  }
   c.append(rb); m.append(c);
 }
 function trLive(area, pool) {
@@ -1783,14 +1959,14 @@ async function viewSettings(m) {
     <h3>Progress</h3>
     <div class="row">
       <button class="btn ghost" id="s-k">Reset mastered rules (${KNOWN.size})</button>
-      <button class="btn ghost" id="s-t">Reset trainer and history</button>
+      <button class="btn ghost" id="s-t">Reset trainer progress (by month / all time)…</button>
       <button class="btn ghost" id="s-p">Reset study path (${DONE.size})</button>
     </div>
     <p class="muted" style="font-size:12px;margin-top:18px">Poker Masterclass Coach · v${VERSION}</p></div>`));
   $('#s-imp').onclick = runImport; $('#s-med').onclick = runImport;
   $('#s-k').onclick = () => { if (confirm('Clear all rules marked as mastered?')) { KNOWN.clear(); saveKnown(); rerender(); } };
   $('#s-p').onclick = () => { if (confirm('Clear the lessons marked as studied?')) { DONE.clear(); saveDone(); rerender(); } };
-  $('#s-t').onclick = () => { if (confirm('Clear trainer progress and history?')) { for (const k in SRS) delete SRS[k]; store.set('srs', SRS); store.set('hist', []); rerender(); } };
+  $('#s-t').onclick = () => trainerResetModal();
 }
 
 // ---------- arranque ----------
