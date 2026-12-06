@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.26.0';
+const VERSION = '1.28.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -1311,9 +1311,9 @@ function noRanges(m) { m.append(h('<div class="empty card">This data zip has no 
 const RS = store.get('rs', { mode: 'study', pos: 'utg', stack: 100, file: null });
 function viewRanges(m) {
   if (!RINDEX.length) return noRanges(m);
-  m.append(chipRow(['study', 'evo', 'pos', 'duo'], RS.mode, k => ({ study: 'Study', evo: '⇣ By stack', pos: '⇢ By position', duo: '⇄ Face to face' }[k]), k => { RS.mode = k; SEL = []; store.set('rs', RS); rerender(); }));
+  m.append(chipRow(['study', 'evo', 'pos', 'duo', 'multi'], RS.mode, k => ({ study: 'Study', evo: '⇣ By stack', pos: '⇢ By position', duo: '⇄ Face to face', multi: '▦ Multiple' }[k]), k => { RS.mode = k; SEL = []; store.set('rs', RS); rerender(); }));
   m.append(h('<div style="height:10px"></div>'));
-  if (RS.mode === 'study') rangesStudy(m); else if (RS.mode === 'evo') compareEvo(m); else if (RS.mode === 'pos') comparePos(m); else compareDuo(m);
+  if (RS.mode === 'study') rangesStudy(m); else if (RS.mode === 'evo') compareEvo(m); else if (RS.mode === 'pos') comparePos(m); else if (RS.mode === 'multi') compareMulti(m); else compareDuo(m);
 }
 function rangesStudy(m) {
   rangeStudyPanel(m, RS, () => { store.set('rs', RS); rerender(); }, false);
@@ -1455,6 +1455,201 @@ function comparePos(m) {
   }
   m.append(h('<div style="height:10px"></div>'));
   tiles(m, of.filter(e => (e.vs || '') === RS.cvs).sort((a, b) => POS.indexOf(a.pos) - POS.indexOf(b.pos)), e => POS_LABEL[e.pos]);
+}
+
+// ================= v1.28.0 (COLA 37): Ranges > 'Multiple' — one row per position that varies, one column per stack (like the wallpapers) =================
+// Position A · Action · Position B. The action says who is 'you' in the chart (e.g. 'All · RFI · BB' = the BB vs the open of every seat).
+const MXACT = [
+  { k: 'rfi', lab: 'RFI', type: 'rfi', hero: 'A', a: 'Opener', b: 'Defender (optional)', none: true },
+  { k: 'limp', lab: 'Limp', type: 'vslimp', hero: 'B', a: 'Limper', b: 'You (vs the limp)' },
+  { k: 'vsrfi', lab: 'vs Open', type: 'vsrfi', hero: 'A', a: 'You', b: 'Opener' },
+  { k: 'vs3bet', lab: 'vs 3-bet', type: 'vs3bet', hero: 'A', a: 'You (open)', b: '3-bettor' },
+  { k: 'vsopenjam', lab: 'vs open-jam', type: 'vsopenjam', hero: 'A', a: 'You', b: 'Jammer' },
+  { k: 'vsallin', lab: 'vs all-in', type: 'vsallin', hero: 'A', a: 'You (open)', b: 'Re-jammer' },
+  { k: 'vslimp', lab: 'vs limp', type: 'vslimp', hero: 'A', a: 'You', b: 'Limper' },
+  { k: 'vslimp-allin', lab: 'vs limp + all-in', type: 'vslimp-allin', hero: 'A', a: 'You', b: 'All-in player' },
+  { k: 'limp-vsraise', lab: 'limp vs raise', type: 'limp-vsraise', hero: 'A', a: 'You (limp)', b: 'Raiser' },
+  { k: 'limp-vsallin', lab: 'limp vs all-in', type: 'limp-vsallin', hero: 'A', a: 'You (limp)', b: 'All-in player' },
+];
+const MXPC = { utg: 'ep', utg1: 'ep', lj: 'ep', hj: 'hj', co: 'co', btn: 'btn', sb: 'sb', bb: 'bb' };   // wallpaper colours
+const MXEDGE = { ep: '#6E747C', hj: '#8E5AA8', co: '#B87022', btn: '#5E803F', sb: '#4CAEEA', bb: '#3B64B6' };
+const MX = { hl: null, tok: 0 };
+function mxState() {
+  const d = { a: ['utg'], act: 'vs3bet', b: ['all'], z: 1 };
+  const s = RS.mx && typeof RS.mx === 'object' ? RS.mx : d;
+  if (!MXACT.some(x => x.k === s.act)) s.act = d.act;
+  ['a', 'b'].forEach(k => { if (!Array.isArray(s[k]) || !s[k].length) s[k] = d[k].slice(); });
+  if (!(s.z > 0)) s.z = 1;
+  RS.mx = s; return s;
+}
+const mxSeats = (v) => (v || '').split('-').filter(Boolean);
+const mxVsLab = (v) => mxSeats(v).map(p => POS_LABEL[p] || p).join(' + ');
+// A / B seats of a chart for an action (null = not part of this action)
+function mxSides(e, A) {
+  if (A.k === 'rfi') { if (e.type === 'rfi') return { A: e.pos, B: 'none', key: e.pos }; if (e.type === 'vsrfi' && !(e.vs || '').includes('-')) return { A: e.vs, B: e.pos, key: e.pos + '|' + e.vs }; return null; }
+  if (e.type !== A.type) return null;
+  if (A.hero === 'B') { if ((e.vs || '').includes('-')) return null; return { A: e.vs, B: e.pos, key: e.pos + '|' + e.vs }; }
+  return { A: e.pos, B: seatOf(e), key: e.pos + '|' + (e.vs || '') };
+}
+function mxTypeOf(S, A) { return A.k === 'rfi' ? (S.b.includes('none') ? 'rfi' : 'vsrfi') : A.type; }
+function mxMatch(S, A) {
+  const okA = (p) => S.a.includes('all') || S.a.includes(p);
+  const okB = (p) => S.b.includes('all') ? p !== 'none' : S.b.includes(p);
+  const t = mxTypeOf(S, A);
+  return RINDEX.filter(e => e.type === t).map(e => ({ e, s: mxSides(e, A) })).filter(x => x.s && okA(x.s.A) && okB(x.s.B));
+}
+function mxSideTxt(sel, many) { if (sel.includes('none')) return ''; if (sel.includes('all')) return '…'; return sel.map(p => POS_LABEL[p] || p).join(' / '); }
+function mxHead(S, A) {
+  const t = mxTypeOf(S, A);
+  const heroSel = (A.hero === 'B' || (A.k === 'rfi' && t === 'vsrfi')) ? S.b : S.a, vilSel = heroSel === S.a ? S.b : S.a;
+  const hero = heroSel.includes('all') ? 'Every seat' : mxSideTxt(heroSel), v = mxSideTxt(vilSel);
+  switch (t) {
+    case 'rfi': return `${hero} — open first in (RFI)`;
+    case 'vsrfi': return `${hero} vs open from ${v}`;
+    case 'vs3bet': return `${hero} opens → 3-bet from ${v}`;
+    case 'vsopenjam': return `${hero} vs open-jam from ${v}`;
+    case 'vsallin': return `${hero} opens → all-in from ${v}`;
+    case 'vslimp': return `${hero} vs limp from ${v}`;
+    case 'vslimp-allin': return `${hero} vs limp + all-in from ${v}`;
+    case 'limp-vsraise': return `${hero} limps → raise from ${v}`;
+    case 'limp-vsallin': return `${hero} limps → all-in from ${v}`;
+    default: return `${hero} · ${t} · ${v}`;
+  }
+}
+function mxPick(S, side, v) {
+  const o = side === 'a' ? 'b' : 'a', A = MXACT.find(x => x.k === S.act);
+  let cur = S[side].filter(x => x !== 'all' && x !== 'none');
+  if (v === 'all' || v === 'none') cur = [v];
+  else { const i = cur.indexOf(v); if (i >= 0) cur.splice(i, 1); else cur.push(v); if (!cur.length) cur = ['all']; }
+  S[side] = cur;
+  // one side fixed: if both sides vary (All), the other one goes back to a single seat
+  const varies = (x) => x.includes('all') || x.length > 1;
+  if (S[side].includes('all') && varies(S[o]) && !S[o].includes('none')) {
+    const seats = mxSeatList(S, A, o).filter(p => p !== 'none' && p !== 'all');
+    S[o] = [seats[0] || 'utg'];
+  }
+  MX.hl = null;
+}
+function mxSeatList(S, A, side) {   // seats that exist for this action on this side (any value of the other side)
+  const T = A.k === 'rfi' ? ['rfi', 'vsrfi'] : [A.type];
+  const set = new Set();
+  RINDEX.forEach(e => { if (!T.includes(e.type)) return; const s = mxSides(e, A); if (s) set.add(s[side.toUpperCase()]); });
+  return POS.filter(p => set.has(p));
+}
+function compareMulti(m) {
+  const S = mxState(), A = MXACT.find(x => x.k === S.act);
+  if (A.k !== 'rfi' && S.b.includes('none')) S.b = ['all'];
+  const save = () => { store.set('rs', RS); rerender(); };
+  const box = h('<div class="card mxsel"></div>');
+  const row = (lab, el) => { el.prepend(h(`<span class="lab">${lab}</span>`)); el.querySelectorAll('.chip').forEach(x => x.classList.add('small')); el.style.marginTop = '8px'; box.append(el); };
+  const seatsA = mxSeatList(S, A, 'a'), seatsB = mxSeatList(S, A, 'b');
+  row(`Position A <small>(${esc(A.a)})</small>`, chipRow(['all', ...seatsA], S.a, p => p === 'all' ? 'All' : POS_LABEL[p], p => { mxPick(S, 'a', p); save(); }));
+  row('Action', chipRow(MXACT.map(x => x.k), S.act, k => MXACT.find(x => x.k === k).lab, k => { S.act = k; MX.hl = null; const N = MXACT.find(x => x.k === k);
+    if (k === 'rfi') { S.b = ['none']; if (!S.a.includes('all') && S.a.length === 1) S.a = ['all']; }
+    else { const sa = mxSeatList(S, N, 'a'), sb = mxSeatList(S, N, 'b'); S.a = S.a.filter(p => p === 'all' || sa.includes(p)); S.b = S.b.filter(p => p === 'all' || sb.includes(p)); if (!S.a.length) S.a = [sa[0]]; if (!S.b.length) S.b = ['all'];
+      if (S.a.includes('all') && S.b.includes('all')) S.b = [sb[sb.length - 1]]; }
+    save(); }));
+  row(`Position B <small>(${esc(A.b)})</small>`, chipRow([...(A.none ? ['none'] : []), 'all', ...seatsB], S.b, p => p === 'none' ? '— nobody (first in)' : p === 'all' ? 'All' : POS_LABEL[p], p => { mxPick(S, 'b', p); save(); }));
+  box.append(h('<p class="muted mxhint">Fix one side and set the other to <b>All</b> (or tap several seats). Rows = the seat that changes · columns = every stack. <b>Tap a hand</b> to follow it through the whole matrix · <b>double-tap</b> a range (or ⤢) to open it.</p>'));
+  m.append(box);
+  const list = mxMatch(S, A);
+  const t = mxTypeOf(S, A);
+  const heroB = A.hero === 'B' || (A.k === 'rfi' && t === 'vsrfi');
+  // rows: the side that varies (both vary -> pairs)
+  const vA = S.a.includes('all') || S.a.length > 1, vB = !S.b.includes('none') && (S.b.includes('all') || S.b.length > 1);
+  const rowsM = new Map();
+  list.forEach(({ e, s }) => { const k = s.key; if (!rowsM.has(k)) rowsM.set(k, { s, e, cells: {} }); rowsM.get(k).cells[e.stack] = e; });
+  let rows = [...rowsM.values()];
+  const stacks = [...new Set(list.map(x => x.e.stack))].sort((a, b) => b - a);
+  const title = h(`<div class="mxhead"><h3>${esc(mxHead(S, A))}</h3><span class="muted">${rows.length} row${rows.length === 1 ? '' : 's'} × ${stacks.length} stack${stacks.length === 1 ? '' : 's'} · ${list.length} charts</span></div>`);
+  m.append(title);
+  if (!list.length) { m.append(h('<div class="empty card">No chart for this combination. Change Position A, the action or Position B.</div>')); return; }
+  // toolbar: value/bluff toggle + legend, followed hand, zoom
+  const vtb = vbTileBar(list.map(x => x.e)); if (vtb) { vtb.classList.add('mxvb'); m.append(vtb); }
+  const tb = h(`<div class="mxbar"><label class="mxhand">Follow a hand <select class="mxhs"><option value="">—</option>${RD.hands.map((x, k) => `<option value="${k}">${x}</option>`).join('')}</select></label>
+    <button class="mini mxclr" type="button">✕ Clear</button><span class="mxzoom"><button class="mini mxzo" type="button" title="Smaller">−</button><button class="mini mxzi" type="button" title="Bigger">+</button><button class="mini mxzf" type="button" title="Fit the screen width">Fit</button></span></div>`);
+  m.append(tb);
+  const wrap = h('<div class="mxwrap"></div>'), grid = h('<div class="mx"></div>'); wrap.append(grid); m.append(wrap);
+  // varying label of a row
+  const rowLab = (r) => {
+    const seatB = r.s.B === 'none' ? null : r.s.B;
+    if (vA && vB) return { seat: r.s.A, txt: `${POS_LABEL[r.s.A]} · ${A.k === 'rfi' || A.hero === 'B' ? '' : 'vs '}${seatB ? (r.e.vs && r.e.vs.includes('-') ? mxVsLab(r.e.vs) : POS_LABEL[seatB]) : ''}` };
+    if (vB && seatB) return { seat: seatB, txt: heroB ? POS_LABEL[seatB] : (r.e.vs && r.e.vs.includes('-') ? mxVsLab(r.e.vs) : POS_LABEL[seatB]) };
+    return { seat: r.s.A, txt: POS_LABEL[r.s.A] };
+  };
+  rows.forEach(r => { r.L = rowLab(r); });
+  rows.sort((x, y) => POS.indexOf(x.L.seat) - POS.indexOf(y.L.seat) || POS.indexOf(x.e.pos) - POS.indexOf(y.e.pos) || (x.e.vs || '').length - (y.e.vs || '').length || String(x.e.vs).localeCompare(String(y.e.vs)));
+  const heroOf = (r) => r.e.pos;
+  grid.style.gridTemplateColumns = `var(--mxl) repeat(${stacks.length}, var(--mxc))`;
+  grid.append(h(`<div class="mxcorner">${esc(vA && vB ? 'A · B' : vB ? A.b.replace(' (optional)', '') : A.a)}</div>`));
+  stacks.forEach(st => grid.append(h(`<div class="mxch">${st}bb</div>`)));
+  const todo = [];
+  rows.forEach(r => {
+    const L = r.L, pc = MXPC[L.seat] || 'ep';
+    grid.append(h(`<div class="mxrl"><span class="mxp ${pc}">${esc(L.txt)}</span></div>`));
+    stacks.forEach(st => {
+      const e = r.cells[st];
+      if (!e) { grid.append(h('<div class="mxcell mxno"><span>no chart</span></div>')); return; }
+      const c = h(`<div class="mxcell" style="--pc:${MXEDGE[MXPC[heroOf(r)]] || '#555'}" title="${esc(fullLabel(e))}"><button class="mxbig" type="button" title="Open this range">⤢</button><div class="mxg"></div><div class="mxcap"></div></div>`);
+      c._e = e; grid.append(c); todo.push(c);
+    });
+  });
+  // cell size: fit the width (min size so the hands stay readable), times the zoom
+  const size = () => {
+    const W = wrap.clientWidth || window.innerWidth, mob = window.innerWidth < 700;
+    const lw = mob ? 58 : 92, gap = 6, minC = mob ? 132 : 120;
+    const fit = Math.floor((W - lw - gap * (stacks.length + 1)) / stacks.length);
+    const c = Math.round(Math.max(minC, Math.min(fit, 260)) * S.z);
+    grid.style.setProperty('--mxl', lw + 'px'); grid.style.setProperty('--mxc', c + 'px');
+    grid.classList.toggle('mxsm', c < 150); grid.classList.toggle('mxxs', c < 115);
+  };
+  size();
+  // paint in batches (up to ~120 grids) so the page answers at once
+  const tok = ++MX.tok;
+  const paint1 = (c) => {
+    const e = c._e, r = RDF[e.file], g = $('.mxg', c);
+    if (r && r.h) { const mg = miniGrid(r, -1, { nobar: true }); mg.classList.add('mxmg'); g.append(mg); c._r = r; }
+    else { g.innerHTML = '<div class="frame"><img alt=""></div>'; setImg($('img', g), e.file); }
+    if (MX.hl != null) mxHlCell(c);
+  };
+  const step = () => { if (tok !== MX.tok) return; const t0 = performance.now(); while (todo.length && performance.now() - t0 < 14) paint1(todo.shift()); if (todo.length) requestAnimationFrame(step); else { grid.dataset.done = '1'; } };
+  requestAnimationFrame(step);
+  // taps: one tap on a hand = follow it everywhere; double tap / ⤢ = See chart
+  const sel = $('.mxhs', tb);
+  const follow = (k) => { MX.hl = k; sel.value = k == null ? '' : String(k); grid.querySelectorAll('.mxcell').forEach(c => mxHlCell(c)); grid.classList.toggle('mxfollow', k != null); };
+  grid.addEventListener('click', (ev) => {
+    const cell = ev.target.closest('.mxcell'); if (!cell || !cell._e) return;
+    if (ev.target.closest('.mxbig')) { openLightbox(cell._e, MX.hl == null ? undefined : MX.hl); return; }
+    const now = Date.now();
+    if (cell._last && now - cell._last < 380) { cell._last = 0; openLightbox(cell._e, MX.hl == null ? undefined : MX.hl); return; }
+    cell._last = now;
+    const mc = ev.target.closest('.mc'); if (!mc) return;
+    const k = [...mc.parentNode.children].indexOf(mc);
+    follow(MX.hl === k ? null : k);
+  });
+  sel.onchange = () => follow(sel.value === '' ? null : Number(sel.value));
+  $('.mxclr', tb).onclick = () => follow(null);
+  const zoom = (z) => { S.z = Math.max(0.6, Math.min(2.2, Math.round(z * 100) / 100)); store.set('rs', RS); size(); };
+  $('.mxzo', tb).onclick = () => zoom(S.z / 1.15); $('.mxzi', tb).onclick = () => zoom(S.z * 1.15); $('.mxzf', tb).onclick = () => zoom(1);
+  if (MX.hl != null) { sel.value = String(MX.hl); grid.classList.add('mxfollow'); }
+  if (MX._ro) MX._ro.disconnect();
+  if (window.ResizeObserver) { MX._ro = new ResizeObserver(() => { if (wrap.isConnected) size(); else MX._ro.disconnect(); }); MX._ro.observe(wrap); }
+}
+function mxHlCell(c) {
+  const g = $('.mgrid', c), cap = $('.mxcap', c); if (!g) return;
+  g.querySelectorAll('.mc.mxhl').forEach(x => x.classList.remove('mxhl'));
+  const k = MX.hl; if (k == null) { cap.textContent = ''; c.classList.remove('mxin'); return; }
+  const mc = g.children[k]; if (mc) mc.classList.add('mxhl');
+  const r = c._r; if (!r) { cap.textContent = ''; return; }
+  const x = r.h[k]; let txt;
+  if (!(x && x[0] > 0)) txt = 'Not in range';
+  else {
+    const S = vbSpot(r), parts = VB.v && S ? vbParts(r, S, k) : null;
+    const lab = (a) => ({ fold: 'Fold', call: r.type === 'rfi' ? 'Limp' : 'Call', check: 'Check', raise: r.type === 'rfi' ? 'Open' : 'Raise', allin: 'All-in' }[a] || a);
+    txt = parts ? parts.map(([cat, v]) => `${vbLab(cat, r.type)} ${v}%`).join(' · ') : r.acts.map((a, i) => x[i + 1] > 0 ? `${lab(a)} ${x[i + 1]}%` : '').filter(Boolean).join(' · ');
+    if (x[0] < 100) txt += ` (${x[0]}% of combos)`;
+  }
+  cap.textContent = `${RD.hands[k]}: ${txt}`; c.classList.add('mxin');
 }
 
 // ================= TRAINER =================
@@ -1899,7 +2094,7 @@ function setVB(v) {
   VB.v = !!v; store.set('vbcol2', VB.v);
   document.querySelectorAll('.mgrid.vbable').forEach(g => g._paint && g._paint());
   document.querySelectorAll('.vbtiletog').forEach(vbTileSync);
-  if (document.querySelector('#main .tile')) rerender();   // v1.25.0: Ranges 'By stack' / 'By position' tiles
+  if (document.querySelector('#main .tile') || document.querySelector('#main .mx')) rerender();   // v1.25.0: Ranges 'By stack' / 'By position' tiles · v1.28.0: 'Multiple'
 }
 // v1.25.0: legend for a set of grids (tiles) + toggle used above the tiles
 function vbLegendHTML(cats, type) {
@@ -2512,6 +2707,28 @@ function vbSettings(box) {
   };
   paint();
 }
+// v1.27.0: blank canvas — erase the user's own data (hands, leaks, bankroll, trainer progress, notes) but keep the imported course
+const ZERO_KEEP = ['dark', 'wide', 'vbcol2', 'vbpal', 'pzoom', 'lbmode', 'rvmode', 'bdc', 'whyc'];   // look & feel only
+async function zeroAll() {
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('pmc_') && !ZERO_KEEP.includes(k.slice(4))) keys.push(k); }
+  keys.forEach(k => localStorage.removeItem(k));
+  try { sessionStorage.removeItem('pmc_nav'); } catch (e) {}
+  for (const st of ['hands', 'tours']) { try { await idb(st, 'readwrite', s => { s.clear(); }); } catch (e) { console.warn(e); } }
+  return keys.length;
+}
+function zeroSettings(box) {
+  box.append(h(`<p class="muted" style="font-size:13px;margin:0 0 8px">Erase everything you added on this device and start with a blank app: imported hands and leaks (study plan included), bankroll numbers, trainer progress and sessions, mastered rules, notes, favourites and history. The course (ranges, lessons, playbook, videos) stays — no need to re-import. Your colours, dark mode and layout stay too.</p>`));
+  const b = h('<button class="btn" style="background:#8E2B2B;border-color:#8E2B2B;color:#fff">Start from scratch…</button>');
+  b.onclick = async () => {
+    if (!confirm('Erase ALL your data on this device (hands, leaks, bankroll, trainer progress, notes)?\n\nThe course stays. This cannot be undone.')) return;
+    if (!confirm('Last check: erase everything and start from zero?')) return;
+    b.disabled = true; b.textContent = 'Erasing…';
+    await zeroAll();
+    location.hash = '#/home'; location.reload();
+  };
+  box.append(b);
+}
 async function viewSettings(m) {
   const imported = await getMeta('importedAt').catch(() => null);
   const mediaN = await getMeta('mediaCount').catch(() => null);
@@ -2537,8 +2754,10 @@ async function viewSettings(m) {
       <button class="btn ghost" id="s-p">Reset study path (${DONE.size})</button>
     </div>
     <h3>Value / Bluff colors</h3><div id="s-vb"></div>
+    <h3>Start from scratch</h3><div id="s-zero"></div>
     <p class="muted" style="font-size:12px;margin-top:18px">Poker Masterclass Coach · v${VERSION}</p></div>`));
   vbSettings($('#s-vb'));
+  zeroSettings($('#s-zero'));
   $('#s-imp').onclick = runImport; $('#s-med').onclick = runImport;
   $('#s-k').onclick = () => { if (confirm('Clear all rules marked as mastered?')) { KNOWN.clear(); saveKnown(); rerender(); } };
   $('#s-p').onclick = () => { if (confirm('Clear the lessons marked as studied?')) { DONE.clear(); saveDone(); rerender(); } };

@@ -11,10 +11,9 @@ const BR_FIELDS = [   // [key, name, players label, min players]
   ['med', 'Medium', '501-1000 players', 501], ['small', 'Small', '0-500 players', 0]];
 const BR_MN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const BR_QUOTE = 'Breathe. Follow the plan. Decisions come from the numbers, not from the last session.';
-// defaults = the user's Excel (BR-M-New.xlsx, STAKES), 2026
-const BR_DEF = {
-  years: { 2026: { start: 100, bk: [100, 373, 686, 944, 1085, 1730, 1803, 1803, 2097, 2409, 1960, 1910],
-    mtts: [0, 392, 669, 676, 636, 496, 318, 0, 95, 264, 409, null], itm: [0, 71, 110, 129, 110, 94, 46, 0, 17, 49, 56, null], ft: [0, 9, 13, 13, 16, 14, 9, 0, 4, 8, 4, null] } },
+// buy-in targets per field size (settings, not results); results start empty since v1.27.0
+const BR_DEF = {   // v1.27.0: starts EMPTY (blank canvas); the user types his own numbers
+  years: {},
   bi: { mega: 1000, high: 750, ml: 600, med: 500, small: 400 }, tab: 'dashboard', ty: null };
 const BR = Object.assign(JSON.parse(JSON.stringify(BR_DEF)), store.get('br', {}));
 const saveBR = () => store.set('br', BR);
