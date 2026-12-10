@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.28.0';
+const VERSION = '1.29.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -1654,7 +1654,7 @@ function mxHlCell(c) {
 
 // ================= TRAINER =================
 const TR = store.get('tr', { mode: 'live', pos: [], stack: [], sit: [], n: 20 });
-if (TR.mode === 'flash') TR.mode = 'live';
+if (TR.mode === 'flash' || TR.mode === 'guess') TR.mode = 'live';   // v1.29.0: 'Which spot is it?' removed
 const SRS = store.get('srs', {});
 let ses = null;
 function saveHist(x) { const hst = store.get('hist', []); hst.unshift({ ...x, d: new Date().toISOString() }); store.set('hist', hst.slice(0, 1000)); }
@@ -1662,7 +1662,7 @@ function trPool() {
   return RINDEX.filter(e => (!TR.pos.length || TR.pos.includes(e.pos)) && (!TR.stack.length || TR.stack.includes(e.stack)) && (!TR.sit.length || TR.sit.includes(sitOf(e.type)))
     && (!TR.vs || !TR.vs.length || TR.vs.includes(e.vs)));   // v1.19.0: villain filter (set by 'Drill this leak')
 }
-const MODES = { live: 'Live trainer (play hands)', pick: 'Which range? (3 options)', guess: 'Which spot is it?' };
+const MODES = { live: 'Live trainer (play hands)', pick: 'Which range? (3 options)' };
 function viewTrainer(m, args) {
   if (!RINDEX.length) return noRanges(m);
   if (args[0] === 'run' && ses) return trainerRun(m);
@@ -1680,11 +1680,13 @@ function viewTrainer(m, args) {
   if (TR.mode === 'live') {
     row('Hands', chipRow(['all', 'tricky'], LV.hands, k => k === 'all' ? 'All hands' : 'Tricky only (mixed / border)', k => { LV.hands = k; store.set('lv', LV); rerender(); }));
     row('After a best play', chipRow(['manual', 'auto'], LV.auto ? 'auto' : 'manual', k => k === 'auto' ? 'Auto next' : 'Wait for Next', k => { LV.auto = k === 'auto'; store.set('lv', LV); rerender(); }));
+    if (RD) trHandPicker(c);   // v1.29.0 (COLA 38)
   }
   row('Exercises', chipRow([10, 20, 50, 100, 150, 200], TR.n, n => String(n), n => { TR.n = n; store.set('tr', TR); rerender(); }));
   if (TR.mode === 'live') c.append(h(`<p class="muted" style="font-size:13px;margin-top:10px">You get a seat, a stack, the action before you and two cards. Pick FOLD / CALL / RAISE / ALL-IN. Grading: the most frequent action = <b>best</b>; another action played at least 15% of the time = <b>correct (mixed)</b>; rarer = <b>error</b>. Source: GTO Wizard MTT chipEV charts (8-max, 1bb ante), measured hand by hand.</p>`));
-  const p = TR.mode === 'live' ? trPool().filter(e => RDF[e.file]) : trPool();
-  c.append(h(`<p class="muted" style="margin-top:12px">${p.length} ranges match this filter (no filter = all).${TR.mode === 'live' && !RD ? ' <b>Re-import the latest DATA zip to enable the live trainer.</b>' : ''}</p>`));
+  const sel = TR.mode === 'live' ? trSelSet() : null;
+  const p = TR.mode === 'live' ? trPool().filter(e => RDF[e.file] && trHasHand(RDF[e.file], sel)) : trPool();
+  c.append(h(`<p class="muted trcount" style="margin-top:12px">${p.length} ranges match this filter (no filter = all)${sel ? ` and deal at least one of your ${sel.size} hands` : ''}.${TR.mode === 'live' && !RD ? ' <b>Re-import the latest DATA zip to enable the live trainer.</b>' : ''}</p>`));
   const b = h('<button class="btn">Start</button>'); c.append(b);
   b.disabled = !p.length;
   b.onclick = () => { ses = { mode: TR.mode, n: TR.n, i: 0, ok: 0, bad: 0, mid: 0, wrong: [] }; go('#/trainer/run'); };
@@ -1704,6 +1706,7 @@ function viewTrainer(m, args) {
 }
 function filtLabel() {
   const a = [...TR.pos.map(p => POS_LABEL[p]), ...TR.stack.map(s => s + 'bb'), ...TR.sit.map(s => SIT[s]), ...(TR.vs || []).map(v => 'vs ' + String(v).split('-').map(p => POS_LABEL[p] || p).join('+'))];
+  if (TR.mode === 'live' && LV.sel) a.push(LV.sel.length + ' hands');   // v1.29.0
   return a.join(', ') || 'All';
 }
 function weightOf(e) { const s = SRS[e.file]; if (!s) return 3; return [6, 4, 2, 1, 0.5][Math.min(s.box, 4)]; }
@@ -1840,6 +1843,55 @@ function trFlash(area, pool) {
 // Play preflop hands at an 8-max table. Frequencies come from rangedata.json (measured from the GTO Wizard charts, MTT chipEV).
 const LCOL = { allin: '#7A1C1C', raise: '#E59A94', call: '#6FAE68', check: '#6FAE68', fold: '#5B8AA6' };
 const LV = Object.assign({ hands: 'all', auto: false }, store.get('lv', {}));
+// ================= v1.29.0 (COLA 38): hands to practise (13x13 picker in the Live trainer) =================
+// LV.sel = list of hand names to deal ('AA', 'AKs', '72o'); null = all 169. Ranges that cannot deal any of them are skipped.
+const trSelSet = () => (LV.sel && RD) ? new Set(LV.sel) : null;
+function trHasHand(r, sel) { if (!sel) return true; return !!r && r.h.some((x, k) => x.length > 1 && x[0] > 0 && sel.has(RD.hands[k])); }
+const TRR = 'AKQJT98765432', trRk = (c) => TRR.indexOf(c);
+const TRPRE = {
+  pairs: ['Pairs', hd => hd.length === 2],
+  suited: ['Suited', hd => hd[2] === 's'],
+  offsuit: ['Offsuit', hd => hd[2] === 'o'],
+  broadway: ['Broadways', hd => trRk(hd[0]) <= 4 && trRk(hd[1]) <= 4],
+  ax: ['Ax', hd => hd[0] === 'A' && hd.length === 3],
+  kx: ['Kx', hd => hd[0] === 'K' && hd.length === 3],
+  sc: ['Suited connectors', hd => hd[2] === 's' && trRk(hd[1]) - trRk(hd[0]) === 1],
+  sg: ['Suited gappers', hd => hd[2] === 's' && trRk(hd[1]) - trRk(hd[0]) === 2],
+};
+function trHandPicker(c) {
+  const all = RD.hands, cur = new Set(LV.sel || all);
+  const save = () => { LV.sel = cur.size === all.length ? null : all.filter(hd => cur.has(hd)); store.set('lv', LV); };
+  const combos = () => all.reduce((a, hd) => a + (cur.has(hd) ? combosOf(hd) : 0), 0);
+  const box = h(`<div class="trhp"><div class="trhph"><span class="lab">Hands to practise</span><span class="trhpn"></span></div>
+    <div class="chips trhpq"></div><div class="trhg"></div>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">Tap or drag over the grid to add / remove hands. A group button adds the whole group (tap again to remove it). Only the marked hands are dealt; spots where none of them can arrive are skipped.</p></div>`);
+  c.append(box);
+  const g = $('.trhg', box), q = $('.trhpq', box), n = $('.trhpn', box);
+  const paint = () => {
+    [...g.children].forEach((b, k) => b.classList.toggle('on', cur.has(all[k])));
+    n.innerHTML = `<b>${cur.size}</b> of 169 hands · ${combos()} of 1326 combos`;
+    q.querySelectorAll('.chip[data-g]').forEach(b => { const f = TRPRE[b.dataset.g][1]; b.classList.toggle('on', all.filter(f).every(hd => cur.has(hd))); });
+  };
+  const done = () => { save(); rerender(); };
+  const qb = (lab, fn, key) => { const b = h(`<button class="chip small">${esc(lab)}</button>`); if (key) b.dataset.g = key; b.onclick = () => { fn(); done(); }; q.append(b); };
+  qb('All', () => all.forEach(hd => cur.add(hd)));
+  qb('None', () => cur.clear());
+  qb('Invert', () => all.forEach(hd => cur.has(hd) ? cur.delete(hd) : cur.add(hd)));
+  Object.entries(TRPRE).forEach(([key, [lab, f]]) => qb(lab, () => { const hs = all.filter(f); const on = hs.every(hd => cur.has(hd)); hs.forEach(hd => on ? cur.delete(hd) : cur.add(hd)); }, key));
+  all.forEach((hd, k) => { const b = h(`<button class="trhc${hd.length === 2 ? ' pr' : hd[2] === 's' ? ' su' : ''}" data-k="${k}">${hd}</button>`); g.append(b); });
+  // drag to paint: the first cell decides add or remove
+  let mode = null, touched = false;
+  const hit = (ev) => { const el = document.elementFromPoint(ev.clientX, ev.clientY); return el && el.closest && el.closest('.trhc'); };
+  const apply = (b) => { if (!b || mode == null) return; const hd = all[+b.dataset.k]; if (mode) cur.add(hd); else cur.delete(hd); b.classList.toggle('on', mode); touched = true; };
+  g.addEventListener('pointerdown', (ev) => { const b = hit(ev); if (!b) return; ev.preventDefault(); mode = !cur.has(all[+b.dataset.k]); apply(b); try { g.setPointerCapture(ev.pointerId); } catch (e) {} });
+  g.addEventListener('pointermove', (ev) => { if (mode != null) apply(hit(ev)); });
+  const end = () => { if (mode == null) return; mode = null; if (touched) { touched = false; done(); } };
+  g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+  g.addEventListener('click', (ev) => ev.preventDefault());
+  paint();
+  if (!cur.size) c.append(h('<p class="fb ko" style="margin-top:8px">Pick at least one hand to start.</p>'));
+}
+
 const LST = Object.assign({ streak: 0, top: 0 }, store.get('lst', {}));
 // v1.17.0: live trainer progress stored PER DAY (LST.days['2026-12-05'] = {n,best,mix,err,pos,sit}); stats = sum of the days in the period filter.
 // Progress from before v1.17 had no dates: it is kept as one block LST.old (label 'Before <date>'), which can only be deleted as a whole.
@@ -1969,16 +2021,21 @@ function trickySet(r) {
 }
 // v1.19.0: 'Drill this leak' -> the hands you got wrong come up more often (60% of the deals, when they reach the spot)
 function pickFocus(r, list) {
-  const ks = list.map(hd => RD.hands.indexOf(hd)).filter(k => k >= 0 && r.h[k] && r.h[k].length > 1 && r.h[k][0] > 0);
+  const sel = trSelSet();
+  const ks = list.map(hd => RD.hands.indexOf(hd)).filter(k => k >= 0 && r.h[k] && r.h[k].length > 1 && r.h[k][0] > 0 && (!sel || sel.has(RD.hands[k])));
   return ks.length ? pick(ks) : null;
 }
 function pickHand(r) {
-  const tr = LV.hands === 'tricky' ? trickySet(r) : null;
+  const sel = trSelSet();   // v1.29.0: only the hands picked in the trainer (null = all)
+  const ok = (x, k) => x.length > 1 && x[0] > 0 && (!sel || sel.has(RD.hands[k]));
+  let tr = LV.hands === 'tricky' ? trickySet(r) : null;
+  if (tr && sel && !r.h.some((x, k) => ok(x, k) && tr.has(k))) tr = null;   // none of the picked hands is tricky here: use all the picked ones
   const cand = [];
-  r.h.forEach((x, k) => { if (x.length > 1 && x[0] > 0 && (!tr || !tr.size || tr.has(k))) cand.push([k, x[0] * combosOf(RD.hands[k])]); });
+  r.h.forEach((x, k) => { if (ok(x, k) && (!tr || !tr.size || tr.has(k))) cand.push([k, x[0] * combosOf(RD.hands[k])]); });
+  if (!cand.length) return sel ? null : 0;
   let t = cand.reduce((a, c) => a + c[1], 0), q = Math.random() * t;
   for (const [k, w] of cand) { q -= w; if (q <= 0) return k; }
-  return cand.length ? cand[cand.length - 1][0] : 0;
+  return cand[cand.length - 1][0];
 }
 function freqBar(r, x, e) {
   const seg = r.acts.map((a, i) => x[i + 1] > 0 ? `<div style="flex:${x[i + 1]};background:${LCOL[a]}" title="${esc(actLabel(a, e, r))}"><span>${x[i + 1] >= 9 ? x[i + 1] + '%' : ''}</span></div>` : '').join('');
@@ -2269,6 +2326,8 @@ function liveStatsCard(m) {
 function trLive(area, pool) {
   pool = pool.filter(e => rdOf(e));
   if (!pool.length) { area.append(h('<p>No measured ranges for this filter. Re-import the latest DATA zip (it contains rangedata.json).</p>')); return; }
+  const sel0 = trSelSet(); if (sel0) pool = pool.filter(e => trHasHand(rdOf(e), sel0));   // v1.29.0: only ranges that can deal a picked hand
+  if (!pool.length) { area.append(h('<p>None of the hands you picked reaches these spots. Pick more hands (or other spots) in the trainer setup.</p><a class="btn" href="#/trainer">Back to trainer</a>')); return; }
   const e = pick(pool), r = rdOf(e), k = ((ses && ses.focus && Math.random() < 0.6) ? pickFocus(r, ses.focus) : null) ?? pickHand(r), x = r.h[k], hand = RD.hands[k];
   const cards = dealCards(hand), ts = tableState(e);
   // v1.21.0: 3-column skeleton (wide layout = breakdown | table + grid | Why?; one column below 1200px or with the button off)

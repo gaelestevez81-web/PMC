@@ -542,6 +542,7 @@ function lfCheckEval(C, evs) {
 let LH = null;                     // analysed hands in memory (sorted by time)
 const LFS = Object.assign({ y: null, m: null, w: null, d: null, pos: [], icm: 'excl', pko: 'incl', fmt: 'all', room: 'all', sit: 'rfi', gpos: 'btn', band: 'all', metric: 'err', page: 0, only: 'all' }, store.get('lfs', {}));
 const saveLFS = () => store.set('lfs', LFS);
+LFS.d = null;   // v1.29.0 (COLA 38): no day filter any more (Year / Month / Week)
 const LFICM = store.get('lficm', {});          // tournament id -> timestamp from which hands count as ICM
 const LFSEL = new Set();                       // hands selected for export
 const LFCOL = { good: '#8FBF88', tight: '#EDD07A', loose: '#E39A8F' };
@@ -649,8 +650,8 @@ const LF_METRICS = {
   wtsd: ['WTSD', hs => lfHud(hs).wtsd], net: ['bb / 100 hands', hs => ({ n: hs.length, v: hs.length ? lfHud(hs).net : null })],
 };
 function lfBuckets(hands) {
-  // by day when a month is chosen, by month when a year is chosen, by month (all years) otherwise
-  const key = LFS.m ? (H => H.date) : (H => H.date.slice(0, 7));
+  // v1.29.0: by week (Mon-Sun) when a month is chosen, by month otherwise
+  const key = LFS.m ? (H => lfWk(H.date)) : (H => H.date.slice(0, 7));
   const map = new Map(); hands.forEach(H => { const k = key(H); if (!map.has(k)) map.set(k, []); map.get(k).push(H); });
   return [...map.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1);
 }
@@ -856,12 +857,10 @@ function lfFilters(m, opts = {}) {
     const MN = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     row('Month', chipRow(['all', ...Object.keys(months).map(Number)], LFS.m || 'all', k => k === 'all' ? 'All' : `${MN[k]} (${months[k]})`, k => set('m', k === 'all' ? null : k)));
     if (LFS.m) {
-      const pre = LFS.y + '-' + String(LFS.m).padStart(2, '0'); const days = {}, wks = {};
+      const pre = LFS.y + '-' + String(LFS.m).padStart(2, '0'); const wks = {};
       LH.forEach(H => { if (H.date.startsWith(pre)) { const w = lfWk(H.date); wks[w] = (wks[w] || 0) + 1; } });
       if (LFS.w && !wks[LFS.w]) LFS.w = null;
       row('Week', chipRow(['all', ...Object.keys(wks).sort()], LFS.w || 'all', k => k === 'all' ? 'All' : `${lfWkLab(k, pre)} (${wks[k]})`, k => set('w', k === 'all' ? null : k)));
-      LH.forEach(H => { if (H.date.startsWith(pre) && (!LFS.w || lfWk(H.date) === LFS.w)) { const k = +H.date.slice(8, 10); days[k] = (days[k] || 0) + 1; } });
-      row('Day', chipRow(['all', ...Object.keys(days).map(Number)], LFS.d || 'all', k => k === 'all' ? 'All' : `${k} (${days[k]})`, k => set('d', k === 'all' ? null : k)));
     }
   }
   if (!opts.noPos) row('Position', chipRow(POS, LFS.pos, p => POS_LABEL[p], p => { const i = LFS.pos.indexOf(p); i >= 0 ? LFS.pos.splice(i, 1) : LFS.pos.push(p); LFS.page = 0; saveLFS(); rerender(); }));
@@ -904,11 +903,11 @@ function lfOverview(m) {
     <p class="muted" style="font-size:12px;margin:8px 0 0">Course targets for these are in the <a href="#/leaks/post">Postflop</a> tab.</p></div>`);
   m.append(p);
   // evolution
-  const ev = h(`<div class="card" style="margin-top:12px"><h2>Evolution ${LFS.m ? 'by day' : 'by month'}</h2><div id="lfmet"></div><div id="lfch"></div></div>`); m.append(ev);
+  const ev = h(`<div class="card" style="margin-top:12px"><h2>Evolution ${LFS.m ? 'by week' : 'by month'}</h2><div id="lfmet"></div><div id="lfch"></div></div>`); m.append(ev);
   $('#lfmet', ev).append(chipRow(Object.keys(LF_METRICS), LFS.metric, k2 => LF_METRICS[k2][0], k2 => { LFS.metric = k2; saveLFS(); rerender(); }));
   $('#lfmet', ev).querySelectorAll('.chip').forEach(x => x.classList.add('small'));
   const met = LF_METRICS[LFS.metric] || LF_METRICS.err;
-  const pts = lfBuckets(hs).map(([l, xs]) => { const r = met[1](xs); return { l: LFS.m ? l.slice(8) : l, v: r.n >= 5 ? r.v : null, n: r.n }; });
+  const pts = lfBuckets(hs).map(([l, xs]) => { const r = met[1](xs); return { l: LFS.m ? lfWkLab(l, LFS.y + '-' + String(LFS.m).padStart(2, '0')) : l, v: r.n >= 5 ? r.v : null, n: r.n }; });
   $('#lfch', ev).innerHTML = lfChart(pts, { pct: LFS.metric !== 'net', unit: LFS.metric.match(/err|loose|tight/) ? 'decisions' : 'spots' });
   // by situation
   const bs = h(`<div class="card" style="margin-top:12px"><h2>Preflop errors by situation</h2><table class="hist lft"><thead><tr><th>Situation</th><th>Decisions</th><th>Good</th><th>Too tight</th><th>Too loose</th></tr></thead><tbody></tbody></table></div>`);
