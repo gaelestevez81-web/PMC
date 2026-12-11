@@ -2,7 +2,7 @@
    and stored in the device's IndexedDB. Content and interface in English. */
 'use strict';
 
-const VERSION = '1.29.0';
+const VERSION = '1.30.0';
 const POS = ['utg', 'utg1', 'lj', 'hj', 'co', 'btn', 'sb', 'bb'];
 const POS_LABEL = { utg: 'UTG', utg1: 'UTG+1', lj: 'LJ', hj: 'HJ', co: 'CO', btn: 'BU', sb: 'SB', bb: 'BB' };
 const TYPE_ORDER = ['rfi', 'vslimp', 'vsrfi', 'vsopenjam', 'vslimp-allin', 'vs3bet', 'vsallin', 'limp-vsraise', 'limp-vsallin'];
@@ -1313,6 +1313,7 @@ function viewRanges(m) {
   if (!RINDEX.length) return noRanges(m);
   m.append(chipRow(['study', 'evo', 'pos', 'duo', 'multi'], RS.mode, k => ({ study: 'Study', evo: '⇣ By stack', pos: '⇢ By position', duo: '⇄ Face to face', multi: '▦ Multiple' }[k]), k => { RS.mode = k; SEL = []; store.set('rs', RS); rerender(); }));
   m.append(h('<div style="height:10px"></div>'));
+  rhfBar(m);   // v1.30.0 (COLA 39)
   if (RS.mode === 'study') rangesStudy(m); else if (RS.mode === 'evo') compareEvo(m); else if (RS.mode === 'pos') comparePos(m); else if (RS.mode === 'multi') compareMulti(m); else compareDuo(m);
 }
 function rangesStudy(m) {
@@ -1339,7 +1340,7 @@ function rangeStudyPanel(m, S, onChange, inModal) {
   m.append(viewer);
   { const r0 = RDF[cur.file]; if (r0 && vbSpot(r0)) {   // v1.25.0: the same range as a 13x13 grid painted by role (value / bluff / call / fold)
       const card = h(`<div class="card vbstudy"><b>Value / Bluff map</b> <span class="muted" style="font-size:13px">· ${esc(fullLabel(cur))} · tap a hand</span><p class="vbpick muted" style="font-size:13px;margin:6px 0 0">Tap a square to see how that hand is played and why (value or bluff).</p></div>`);
-      const g = miniGrid(r0, -1); card.append(g); m.append(card);
+      const g = miniGrid(r0, -1, { rhf: !inModal }); card.append(g); m.append(card);
       const S0 = vbSpot(r0), pk = $('.vbpick', card);
       [...g.children].forEach((c, k) => { c.style.cursor = 'pointer'; c.onclick = () => { [...g.children].forEach(z => z.classList.remove('sel')); c.classList.add('sel');
         const x = r0.h[k], P = x.length > 1 && x[0] > 0 ? vbParts(r0, S0, k) : null, w = S0.h[RD.hands[k]];
@@ -1373,8 +1374,8 @@ function tiles(m, entries, labelFn) {
   const bar = h('<div class="bar"><button class="btn ghost" id="cmp-big">View large</button><button class="btn" id="cmp-go">⇄ A vs B</button></div>');
   const paintBar = () => { $('#cmp-big', bar).disabled = SEL.length !== 1; $('#cmp-go', bar).disabled = SEL.length !== 2; };
   entries.forEach(e => { const t = h(`<button class="tile"><div class="lbl"><span>${esc(labelFn(e))}</span><span class="badge" style="display:none"></span></div><div class="frame"><img alt=""></div></button>`);
-    const vr = VB.v && RDF[e.file] && vbSpot(RDF[e.file]) ? RDF[e.file] : null;
-    if (vr) { const fr = $('.frame', t); fr.innerHTML = ''; fr.classList.add('vbframe'); fr.append(miniGrid(vr, -1, { nobar: true })); } else setImg($('img', t), e.file);
+    const vr = RDF[e.file] && ((VB.v && vbSpot(RDF[e.file])) || rhfSet()) ? RDF[e.file] : null;   // v1.30.0: with a hands filter the tile is a grid
+    if (vr) { const fr = $('.frame', t); fr.innerHTML = ''; fr.classList.add('vbframe'); fr.append(miniGrid(vr, -1, { nobar: true, rhf: true })); } else setImg($('img', t), e.file);
     t._paint = () => { const i = SEL.indexOf(e.file); t.classList.toggle('sel', i >= 0); const b = $('.badge', t); b.textContent = i === 0 ? 'A' : i === 1 ? 'B' : ''; b.style.display = i >= 0 ? '' : 'none'; };
     let snap = null;
     onTaps(t, () => { snap = SEL.slice(); const i = SEL.indexOf(e.file); if (i >= 0) SEL.splice(i, 1); else { SEL.push(e.file); if (SEL.length > 2) SEL.shift(); } g.querySelectorAll('.tile').forEach(x => x._paint()); paintBar(); },
@@ -1422,8 +1423,11 @@ function compareDuo(m) {
     const d = h(`<div class="${RS.view === 'side' ? 'duo' : ''}" style="margin-top:14px">
       <div><div class="viewer-title"><span class="ab">A</span>${esc(fullLabel(ea))}</div><div class="frame"><img id="ia" alt=""></div></div>
       <div style="${RS.view === 'stack' ? 'margin-top:14px' : ''}"><div class="viewer-title"><span class="ab">B</span>${esc(fullLabel(eb))}</div><div class="frame"><img id="ib" alt=""></div></div></div>`);
-    m.append(d); setImg($('#ia', d), ea.file); setImg($('#ib', d), eb.file);
-    onTaps($('#ia', d), () => openLightbox(ea), () => openLightbox(ea)); onTaps($('#ib', d), () => openLightbox(eb), () => openLightbox(eb));
+    m.append(d);
+    const hfg = rhfSet();   // v1.30.0: with a hands filter, both ranges as 13x13 grids
+    [['#ia', ea], ['#ib', eb]].forEach(([id, e]) => { const im = $(id, d), r = RDF[e.file];
+      if (hfg && r) { const mg = miniGrid(r, -1, { rhf: true }); mg.classList.add('duomg'); im.parentNode.replaceWith(mg); onTaps(mg, null, () => openLightbox(e)); }
+      else { setImg(im, e.file); onTaps(im, () => openLightbox(e), () => openLightbox(e)); } });
   }
 }
 function compareEvo(m) {
@@ -1608,7 +1612,7 @@ function compareMulti(m) {
   const tok = ++MX.tok;
   const paint1 = (c) => {
     const e = c._e, r = RDF[e.file], g = $('.mxg', c);
-    if (r && r.h) { const mg = miniGrid(r, -1, { nobar: true }); mg.classList.add('mxmg'); g.append(mg); c._r = r; }
+    if (r && r.h) { const mg = miniGrid(r, -1, { nobar: true, rhf: true }); mg.classList.add('mxmg'); g.append(mg); c._r = r; }
     else { g.innerHTML = '<div class="frame"><img alt=""></div>'; setImg($('img', g), e.file); }
     if (MX.hl != null) mxHlCell(c);
   };
@@ -1858,38 +1862,64 @@ const TRPRE = {
   sc: ['Suited connectors', hd => hd[2] === 's' && trRk(hd[1]) - trRk(hd[0]) === 1],
   sg: ['Suited gappers', hd => hd[2] === 's' && trRk(hd[1]) - trRk(hd[0]) === 2],
 };
-function trHandPicker(c) {
-  const all = RD.hands, cur = new Set(LV.sel || all);
-  const save = () => { LV.sel = cur.size === all.length ? null : all.filter(hd => cur.has(hd)); store.set('lv', LV); };
+// v1.30.0 (COLA 39): one picker for the trainer ('Hands to practise') and the Ranges page ('Hands filter')
+// cfg = { title, get(): list|null, set(list|null), help, grid: true/false (13x13 visible), toggle: label of a show/hide grid button, onToggle, onChange }
+function handPicker(c, cfg) {
+  const all = RD.hands, cur = new Set(cfg.get() || all);
+  const save = () => cfg.set(cur.size === all.length ? null : all.filter(hd => cur.has(hd)));
   const combos = () => all.reduce((a, hd) => a + (cur.has(hd) ? combosOf(hd) : 0), 0);
-  const box = h(`<div class="trhp"><div class="trhph"><span class="lab">Hands to practise</span><span class="trhpn"></span></div>
-    <div class="chips trhpq"></div><div class="trhg"></div>
-    <p class="muted" style="font-size:12px;margin:6px 0 0">Tap or drag over the grid to add / remove hands. A group button adds the whole group (tap again to remove it). Only the marked hands are dealt; spots where none of them can arrive are skipped.</p></div>`);
+  const box = h(`<div class="trhp${cfg.cls ? ' ' + cfg.cls : ''}"><div class="trhph"><span class="lab">${esc(cfg.title)}</span><span class="trhpn"></span></div>
+    <div class="chips trhpq"></div>${cfg.grid ? '<div class="trhg"></div>' : ''}${cfg.help ? `<p class="muted" style="font-size:12px;margin:6px 0 0">${cfg.help}</p>` : ''}</div>`);
   c.append(box);
   const g = $('.trhg', box), q = $('.trhpq', box), n = $('.trhpn', box);
   const paint = () => {
-    [...g.children].forEach((b, k) => b.classList.toggle('on', cur.has(all[k])));
+    if (g) [...g.children].forEach((b, k) => b.classList.toggle('on', cur.has(all[k])));
     n.innerHTML = `<b>${cur.size}</b> of 169 hands · ${combos()} of 1326 combos`;
     q.querySelectorAll('.chip[data-g]').forEach(b => { const f = TRPRE[b.dataset.g][1]; b.classList.toggle('on', all.filter(f).every(hd => cur.has(hd))); });
   };
-  const done = () => { save(); rerender(); };
+  const done = () => { save(); paint(); cfg.onChange(); };
   const qb = (lab, fn, key) => { const b = h(`<button class="chip small">${esc(lab)}</button>`); if (key) b.dataset.g = key; b.onclick = () => { fn(); done(); }; q.append(b); };
   qb('All', () => all.forEach(hd => cur.add(hd)));
   qb('None', () => cur.clear());
   qb('Invert', () => all.forEach(hd => cur.has(hd) ? cur.delete(hd) : cur.add(hd)));
-  Object.entries(TRPRE).forEach(([key, [lab, f]]) => qb(lab, () => { const hs = all.filter(f); const on = hs.every(hd => cur.has(hd)); hs.forEach(hd => on ? cur.delete(hd) : cur.add(hd)); }, key));
-  all.forEach((hd, k) => { const b = h(`<button class="trhc${hd.length === 2 ? ' pr' : hd[2] === 's' ? ' su' : ''}" data-k="${k}">${hd}</button>`); g.append(b); });
-  // drag to paint: the first cell decides add or remove
-  let mode = null, touched = false;
-  const hit = (ev) => { const el = document.elementFromPoint(ev.clientX, ev.clientY); return el && el.closest && el.closest('.trhc'); };
-  const apply = (b) => { if (!b || mode == null) return; const hd = all[+b.dataset.k]; if (mode) cur.add(hd); else cur.delete(hd); b.classList.toggle('on', mode); touched = true; };
-  g.addEventListener('pointerdown', (ev) => { const b = hit(ev); if (!b) return; ev.preventDefault(); mode = !cur.has(all[+b.dataset.k]); apply(b); try { g.setPointerCapture(ev.pointerId); } catch (e) {} });
-  g.addEventListener('pointermove', (ev) => { if (mode != null) apply(hit(ev)); });
-  const end = () => { if (mode == null) return; mode = null; if (touched) { touched = false; done(); } };
-  g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
-  g.addEventListener('click', (ev) => ev.preventDefault());
+  Object.entries(TRPRE).forEach(([key, [lab, f]]) => qb(lab, () => { const hs = all.filter(f); if (cur.size === all.length) { cur.clear(); hs.forEach(hd => cur.add(hd)); return; }   // from 'all': only this group
+    const on = hs.every(hd => cur.has(hd)); hs.forEach(hd => on ? cur.delete(hd) : cur.add(hd)); }, key));
+  if (cfg.toggle) { const t = h(`<button class="chip small trhtg${cfg.grid ? ' on' : ''}">${cfg.grid ? '▴ Hide grid' : '▦ ' + esc(cfg.toggle)}</button>`); t.onclick = cfg.onToggle; q.append(t); }
+  if (g) {
+    all.forEach((hd, k) => { const b = h(`<button class="trhc${hd.length === 2 ? ' pr' : hd[2] === 's' ? ' su' : ''}" data-k="${k}">${hd}</button>`); g.append(b); });
+    // drag to paint: the first cell decides add or remove
+    let mode = null, touched = false;
+    const hit = (ev) => { const el = document.elementFromPoint(ev.clientX, ev.clientY); return el && el.closest && el.closest('.trhc'); };
+    const apply = (b) => { if (!b || mode == null || !g.contains(b)) return; const hd = all[+b.dataset.k]; if (mode) cur.add(hd); else cur.delete(hd); b.classList.toggle('on', mode); touched = true; };
+    g.addEventListener('pointerdown', (ev) => { const b = hit(ev); if (!b) return; ev.preventDefault(); mode = !cur.has(all[+b.dataset.k]); apply(b); try { g.setPointerCapture(ev.pointerId); } catch (e) {} });
+    g.addEventListener('pointermove', (ev) => { if (mode != null) apply(hit(ev)); });
+    const end = () => { if (mode == null) return; mode = null; if (touched) { touched = false; done(); } };
+    g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+    g.addEventListener('click', (ev) => ev.preventDefault());
+  }
   paint();
-  if (!cur.size) c.append(h('<p class="fb ko" style="margin-top:8px">Pick at least one hand to start.</p>'));
+  return box;
+}
+function trHandPicker(c) {
+  handPicker(c, { title: 'Hands to practise', grid: true, get: () => LV.sel, set: (v) => { LV.sel = v; store.set('lv', LV); }, onChange: () => rerender(),
+    help: 'Tap or drag over the grid to add / remove hands. A group button adds the whole group (tap again to remove it). Only the marked hands are dealt; spots where none of them can arrive are skipped.' });
+  if (LV.sel && !LV.sel.length) c.append(h('<p class="fb ko" style="margin-top:8px">Pick at least one hand to start.</p>'));
+}
+// ---- Ranges > Hands filter: hands outside the filter are dimmed in every 13x13 grid of the page (RS.hf = list | null)
+const rhfSet = () => (RS.hf && RD) ? new Set(RS.hf) : null;
+function hfMark(g, set) {
+  g.classList.toggle('hfon', !!set);
+  [...g.children].forEach((c, k) => { if (c.classList.contains('mc')) c.classList.toggle('hfo', !!set && !set.has(RD.hands[k])); });
+}
+function rhfBar(m) {
+  if (!RD) return;
+  const wrap = h('<div class="card rhfbar"></div>'); m.append(wrap);
+  const was = !!rhfSet();
+  handPicker(wrap, { title: 'Hands filter', cls: 'rhf', grid: !!RS.hfg, toggle: 'Grid', get: () => RS.hf, set: (v) => { RS.hf = v; store.set('rs', RS); },
+    onToggle: () => { RS.hfg = !RS.hfg; store.set('rs', RS); rerender(); },
+    onChange: () => { const s = rhfSet(); if (!!s !== was) return rerender(); document.querySelectorAll('.mgrid.rhfg').forEach(g => hfMark(g, s)); } });
+  const note = RS.mode === 'study' ? 'Applies to the Value / Bluff map below the screenshot.' : RS.mode === 'duo' && RS.view === 'slider' ? 'The slider shows screenshots: use Side by side or One above the other to see the filter.' : '';
+  if (note && rhfSet()) wrap.append(h(`<p class="muted" style="font-size:12px;margin:6px 0 0">${note}</p>`));
 }
 
 const LST = Object.assign({ streak: 0, top: 0 }, store.get('lst', {}));
@@ -2071,6 +2101,7 @@ function miniGrid(r, k0, opts = {}) {
     if (g._bar) g._bar._sync();
   };
   g._paint();
+  if (opts.rhf) { g.classList.add('rhfg'); hfMark(g, rhfSet()); }   // v1.30.0: Ranges > Hands filter
   if (S) { g.classList.add('vbable'); if (!opts.nobar) queueMicrotask(() => vbBar(g, r)); }
   return g;
 }
